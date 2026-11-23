@@ -66,15 +66,10 @@ function startOfWeekStr(dateStr) { // Monday start
   d.setDate(d.getDate() - dow);
   return fmtDate(d);
 }
-function inRange(dateStr, range) {
-  if (range === 'all') return true;
+function inRange(dateStr, range) { // 'today' | 'week' (Monday up to today); anything else matches all
   var t = todayStr();
   if (range === 'today') return dateStr === t;
-  if (range === 'month') return monthKey(dateStr) === monthKey(t);
-  if (range === 'week') {
-    return dateStr >= startOfWeekStr(t) && dateStr <= t;
-  }
-  if (range === 'open' || range === 'done') return true;
+  if (range === 'week') return dateStr >= startOfWeekStr(t) && dateStr <= t;
   return true;
 }
 var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -93,15 +88,20 @@ function dataFrom(e, attr) {
   var el = e.target && e.target.closest ? e.target.closest('[' + attr + ']') : null;
   return el ? el.getAttribute(attr) : null;
 }
+// One formatter for the whole app: building a new one per number (what toLocaleString does)
+// was most of the time spent drawing the transaction list.
+var PESO = null;
+try { PESO = new Intl.NumberFormat('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); } catch (e) {}
 function money(n) {
   // Philippine Peso formatting, e.g. ₱1,234.50
   var v = Number(n) || 0;
   var abs = Math.abs(v);
-  var grouped;
-  try { grouped = abs.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-  catch (e) { grouped = abs.toFixed(2); }
-  return (v < 0 ? '-' : '') + '₱' + grouped;
+  var grouped = PESO ? PESO.format(abs) : abs.toFixed(2);
+  return (v < 0 && grouped !== '0.00' ? '-' : '') + '₱' + grouped; // never "-₱0.00"
 }
+// Sums of decimals drift (0.1 + 0.2 = 0.30000000000000004), so totals are settled on whole
+// centavos. Without this an emptied wallet could show as "-₱0.00" in red.
+function cents(n) { return Math.round(n * 100) / 100; }
 
 /* ---------- state ---------- */
 function defaultState() {
@@ -119,24 +119,50 @@ function defaultState() {
 }
 var state = defaultState();
 var dataMsgTimer = null;
+var storedBytes = 0; // size of the saved JSON, so the footer never has to re-read storage
+// Every tab or window of the app keeps its own copy of the data in memory. REV_KEY changes on
+// each save, so a copy that is no longer the latest re-reads storage instead of saving over it.
+var REV_KEY = 'personal-tracker-rev', storeRev = '';
+function readRev() { try { return localStorage.getItem(REV_KEY) || ''; } catch (e) { return ''; } }
 
 function save() {
   undoSnap = null; // any later change makes the old snapshot unsafe to restore
+  calcCache = null;
   try {
     state.version = SCHEMA_VERSION;
-    localStorage.setItem(STORE_KEY, JSON.stringify(state));
-    updateStorageInfo();
-    return true;
+    var text = JSON.stringify(state);
+    localStorage.setItem(STORE_KEY, text);
+    storedBytes = text.length;
   } catch (e) {
     showMsg('Could not save (storage full or blocked). ' + (e && e.message ? e.message : ''), true);
     return false;
   }
+  storeRev = uid();
+  try { localStorage.setItem(REV_KEY, storeRev); } catch (e) {}
+  updateStorageInfo();
+  if (state.finance.length) keepStorage();
+  return true;
+}
+// Ask the browser not to clear this site's data by itself when the device runs low on space.
+// Chrome decides silently (yes for installed apps); nothing changes if it says no.
+var storageKeptAsked = false;
+function keepStorage() {
+  if (storageKeptAsked) return;
+  storageKeptAsked = true;
+  try {
+    var st = navigator.storage;
+    if (st && st.persist && st.persisted) {
+      st.persisted().then(function (kept) { return kept || st.persist(); }).catch(function () {});
+    }
+  } catch (e) {}
 }
 function load() {
   var raw = null;
+  storeRev = readRev();
   try { raw = localStorage.getItem(STORE_KEY); }
   catch (e) { raw = null; }
-  if (!raw) { state = defaultState(); return; }
+  if (!raw) { state = defaultState(); storedBytes = 0; return; }
+  storedBytes = raw.length;
   try {
     var parsed = JSON.parse(raw);
     state = migrate(parsed);
@@ -213,12 +239,15 @@ function showMsg(text, isErr, withUndo, extraClass) {
   // so messages like "Pick a category." aren't hidden behind the sheet.
   var host = topDialog() || document.body;
   if (el.parentNode !== host) host.appendChild(el);
-  el.innerHTML = '<span class="toast-text"></span>' + (withUndo ? '<button type="button" class="toast-undo" id="toastUndo">Undo</button>' : '');
-  el.firstChild.textContent = text;
+  var warn = extraClass === 'is-warn';
+  el.innerHTML = '<svg class="ico toast-ico" aria-hidden="true"><use href="#' + (isErr || warn ? 'i-alert' : withUndo ? 'i-trash' : 'i-check') + '"/></svg>' +
+    '<span class="toast-text"></span>' + (withUndo ? '<button type="button" class="toast-undo" id="toastUndo">Undo</button>' : '');
+  el.querySelector('.toast-text').textContent = text;
   el.classList.toggle('is-error', !!isErr);
   el.classList.toggle('has-action', !!withUndo);
-  el.classList.toggle('is-warn', extraClass === 'is-warn');
+  el.classList.toggle('is-warn', warn);
   el.hidden = false;
+  placeToast();
   if (withUndo) $('#toastUndo').addEventListener('click', undoDelete);
   clearTimeout(dataMsgTimer);
   dataMsgTimer = setTimeout(function () {
@@ -226,6 +255,15 @@ function showMsg(text, isErr, withUndo, extraClass) {
     if (withUndo) undoSnap = null;
   }, withUndo || isErr || extraClass ? 6000 : 3500);
 }
+// Phones draw the on-screen keyboard over the bottom of the page, which is where the toast sits.
+// Lift it above whatever part of the screen is covered (nothing happens when no keyboard is up).
+function placeToast() {
+  var el = $('#toast'), vv = window.visualViewport;
+  if (!el || el.hidden || !vv) return;
+  var covered = Math.abs(vv.scale - 1) < 0.01 ? window.innerHeight - vv.height - vv.offsetTop : 0; // ignore pinch-zoom
+  el.style.bottom = covered > 80 ? Math.round(covered + 12) + 'px' : '';
+}
+if (window.visualViewport) window.visualViewport.addEventListener('resize', placeToast);
 /* ---------- delete with undo (instead of "Are you sure?" popups) ---------- */
 var undoSnap = null;
 var SNAP_KEYS = ['finance', 'budgets', 'openings', 'recurring'];
@@ -253,9 +291,8 @@ function undoDelete() {
 }
 function updateStorageInfo() {
   try {
-    var bytes = (localStorage.getItem(STORE_KEY) || '').length;
     var last = lsNum(BACKUP_KEY);
-    $('#storageInfo').textContent = (bytes / 1024).toFixed(1) + ' KB stored locally · ' + (last ? 'backed up ' + daysAgoText(last) : 'not backed up yet');
+    $('#storageInfo').textContent = (storedBytes / 1024).toFixed(1) + ' KB stored locally · ' + (last ? 'backed up ' + daysAgoText(last) : 'not backed up yet');
   } catch (e) { /* private mode */ }
 }
 
@@ -290,14 +327,14 @@ function initTheme() {
     var order = ['auto', 'light', 'dark'];
     var next = order[(order.indexOf(currentTheme()) + 1) % order.length];
     try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
-    state.settings.theme = next;
-    try { save(); } catch (e) {}
+    state.settings.theme = next; // written with the next real save; THEME_KEY is what is read
     applyTheme(next);
   });
 }
 
 /* ---------- finance ---------- */
 var financeRange = 'month', editingFinanceId = null, financeMonth = monthKey(todayStr());
+var TX_PAGE = 100, txLimit = TX_PAGE; // rows drawn before "Show older"
 function financeViewMonth() {
   return /^\d{4}-\d{2}$/.test(financeMonth || '') ? financeMonth : monthKey(todayStr());
 }
@@ -349,6 +386,33 @@ function formatAmountBlur(input) {
   if (isNaN(v)) return; // leave invalid text so submit can warn
   input.value = formatAmount(v);
 }
+// Show (or with no message, clear) a problem next to a field's label. It sits above the field,
+// so it stays in view while the phone keyboard is up, unlike a popup or a toast at the bottom.
+function fieldError(input, msg) {
+  var err = document.getElementById(input.id + 'Err');
+  if (err) err.textContent = msg || '';
+  if (msg) { input.setAttribute('aria-invalid', 'true'); input.focus(); }
+  else input.removeAttribute('aria-invalid');
+}
+/* ---------- derived data: sorted once and indexed by month, rebuilt only when data changes ---------- */
+var calcCache = null;
+function calc() {
+  if (calcCache) return calcCache;
+  var months = {}, totals = {};
+  // newest day first; within a day, the most recently added first
+  var sorted = state.finance.map(function (f, i) { return { f: f, i: i }; })
+    .sort(function (a, b) { return a.f.date < b.f.date ? 1 : a.f.date > b.f.date ? -1 : b.i - a.i; })
+    .map(function (x) { return x.f; });
+  sorted.forEach(function (f) {
+    var ym = monthKey(f.date);
+    (months[ym] || (months[ym] = [])).push(f);
+  });
+  var keys = Object.keys(months).sort();
+  keys.forEach(function (k) { totals[k] = financeTotals(months[k]); });
+  calcCache = { sorted: sorted, months: months, keys: keys, totals: totals };
+  return calcCache;
+}
+function monthItems(ym) { return calc().months[ym] || []; }
 function financeTotals(list) {
   var inc = 0, exp = 0;
   list.forEach(function (f) {
@@ -356,7 +420,7 @@ function financeTotals(list) {
     else if (f.type === 'transfer') exp += (f.fee || 0); // moved money isn't spending; only the fee is
     else exp += f.amount;
   });
-  return { income: inc, expense: exp, balance: inc - exp };
+  return { income: cents(inc), expense: cents(exp), balance: cents(inc - exp) };
 }
 // Net balance per wallet, derived from every transaction (all time).
 var PAY_METHODS = ['Cash', 'GCash', 'Maya', 'Debit Card', 'Credit Card', 'Bank Transfer', 'Other'];
@@ -380,16 +444,19 @@ function walletBalances() {
   var PINNED = ['Cash', 'GCash', 'Maya'];
   var extra = Object.keys(active).filter(function (w) { return PAY_METHODS.indexOf(w) < 0; }).sort(); // e.g. from imported backups
   return PAY_METHODS.filter(function (w) { return active[w] || PINNED.indexOf(w) >= 0; }).concat(extra)
-    .map(function (w) { return { wallet: w, balance: bal[w] || 0 }; });
+    .map(function (w) { return { wallet: w, balance: cents(bal[w] || 0) }; });
 }
 // Running balance as of the end of month ym: earlier months carry into it.
 // Starting balances count as money you already had, so they are part of what carries over.
 function openingTotal() { return state.openings.reduce(function (a, o) { return a + o.amount; }, 0); }
 function balanceThrough(ym) {
-  var before = state.finance.filter(function (f) { return monthKey(normDateStr(f.date)) < ym; });
-  var upTo = state.finance.filter(function (f) { return monthKey(normDateStr(f.date)) <= ym; });
+  var c = calc(), before = 0, upTo = 0;
+  c.keys.forEach(function (k) {
+    if (k < ym) before += c.totals[k].balance;
+    if (k <= ym) upTo += c.totals[k].balance;
+  });
   var open = openingTotal();
-  return { balance: open + financeTotals(upTo).balance, carried: open + financeTotals(before).balance };
+  return { balance: cents(open + upTo), carried: cents(open + before) };
 }
 // What the logged transactions alone say a wallet holds (no starting balance).
 function txBalance(wallet) {
@@ -412,9 +479,8 @@ function openWalletDialog() {
   walletBalances().forEach(function (r) { if (wallets.indexOf(r.wallet) < 0) wallets.push(r.wallet); });
   var have = walletBalances().reduce(function (m, r) { m[r.wallet] = r.balance; return m; }, {});
   $('#walletFields').innerHTML = wallets.map(function (w, i) {
-    var st = WALLET_STYLE[w] || [w.charAt(0).toUpperCase(), '#64748b'];
     var v = have[w] || 0;
-    return '<li class="bud-field"><label for="wal' + i + '"><span class="w-avatar" style="--wc:' + st[1] + '" aria-hidden="true">' + esc(st[0]) + '</span>' + esc(w) + '</label>' +
+    return '<li class="bud-field"><label for="wal' + i + '">' + walletChip(w, 'sm') + esc(w) + '</label>' +
       '<div class="bud-input"><span class="bud-peso" aria-hidden="true">₱</span><input id="wal' + i + '" data-wallet="' + esc(w) + '" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="' + (v ? (v < 0 ? '-' : '') + esc(formatAmount(Math.abs(v))) : '') + '"></div></li>';
   }).join('');
   openDialog($('#walletDialog'));
@@ -425,7 +491,7 @@ function initWalletBalances() {
   $('#walletEdit').addEventListener('click', openWalletDialog);
   $('#walletClose').addEventListener('click', closeWalletDialog);
   $('#walletCancel').addEventListener('click', closeWalletDialog);
-  $('#walletDialog').addEventListener('click', function (e) { if (e.target === e.currentTarget) closeWalletDialog(); });
+  closeOnBackdrop($('#walletDialog'), closeWalletDialog);
   $('#walletFields').addEventListener('input', function (e) {
     var inp = e.target;
     if (!inp.matches('input')) return;
@@ -454,8 +520,8 @@ function renderFinance() {
   // Summary cards always show the viewed month (defaults to current month),
   // so September income can never leak into the October total.
   var viewMonth = financeViewMonth();
-  var monthItems = state.finance.filter(function (f) { return monthKey(normDateStr(f.date)) === viewMonth; });
-  var mt = financeTotals(monthItems);
+  var c = calc(), inMonthList = monthItems(viewMonth);
+  var mt = c.totals[viewMonth] || { income: 0, expense: 0, balance: 0 };
   $('#finIncome').textContent = money(mt.income);
   $('#finExpense').textContent = money(mt.expense);
   // Balance carries over: everything up to the end of the viewed month,
@@ -480,14 +546,11 @@ function renderFinance() {
   if (nav) nav.hidden = financeRange !== 'month';
   var navLabel = $('#finMonthLabel');
   if (navLabel) navLabel.textContent = mLabel;
-  var items;
-  if (financeRange === 'month') {
-    items = monthItems.slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; });
-  } else {
-    items = state.finance.filter(function (f) { return inRange(f.date, financeRange); })
-      .sort(function (a, b) { return a.date < b.date ? 1 : -1; });
-  }
+  var items = financeRange === 'month' ? inMonthList : financeRange === 'all' ? c.sorted
+    : c.sorted.filter(function (f) { return inRange(f.date, financeRange); });
   $('#financeEmpty').style.display = items.length ? 'none' : '';
+  $('#financeEmptyText').textContent = state.finance.length ? 'No transactions for this period.'
+    : 'No transactions yet. Add your first one with the + button.';
   // Group by day (items are already newest first), like a bank statement.
   var groups = [];
   items.forEach(function (f) {
@@ -495,26 +558,33 @@ function renderFinance() {
     if (!g || g.date !== f.date) { g = { date: f.date, items: [] }; groups.push(g); }
     g.items.push(f);
   });
-  $('#financeList').innerHTML = groups.map(function (g) {
-    var net = financeTotals(g.items).balance;
-    return '<li class="tx-day"><div class="tx-day-head"><span>' + esc(niceDate(g.date)) + '</span>' +
+  // Long lists are drawn a page at a time (whole days only), so "All" stays fast with years of data.
+  var html = '', shown = 0;
+  for (var gi = 0; gi < groups.length && shown < txLimit; gi++) {
+    var g = groups[gi], net = financeTotals(g.items).balance;
+    html += '<li class="tx-day"><div class="tx-day-head"><span>' + esc(niceDate(g.date)) + '</span>' +
       '<span class="amt">' + (net > 0 ? '+' : '') + esc(money(net)) + '</span></div>' +
       '<ul class="tx-list">' + g.items.map(txRow).join('') + '</ul></li>';
-  }).join('');
-  var bym = budgetMonth(), monthSpend = spendByCategory(inMonth(bym));
+    shown += g.items.length;
+  }
+  if (shown < items.length) {
+    html += '<li class="tx-more-row"><button type="button" class="btn btn-secondary btn-sm tx-more" data-tx-more="1">' +
+      '<svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg> Show older (' + (items.length - shown) + ' more)</button></li>';
+  }
+  $('#financeList').innerHTML = html;
+  var bym = budgetMonth(), monthSpend = spendByCategory(monthItems(bym));
   renderBudgets(bym, monthSpend);
   // the chart covers the same period as the list below it
-  renderSpendChart(financeRange === 'month' ? monthSpend : spendByCategory(function (f) { return inRange(f.date, financeRange); }),
+  renderSpendChart(financeRange === 'month' ? monthSpend : spendByCategory(items),
     financeRange === 'month' ? monthLabel(bym) : RANGE_LABEL[financeRange]);
 }
 /* ---------- monthly budgets per expense category ---------- */
 // Spending per category in a month: [{ label, value }]; categories match ignoring case,
 // and transfer fees count as spending (like the monthly Expenses total).
 var FEES_CAT = 'Transfer fees';
-function spendByCategory(keep) { // keep(f) -> bool
+function spendByCategory(list) {
   var by = {};
-  state.finance.forEach(function (f) {
-    if (!keep(f)) return;
+  list.forEach(function (f) {
     var label, amt;
     if (f.type === 'expense') { label = f.category; amt = f.amount; }
     else if (f.type === 'transfer' && (f.fee || 0) > 0) { label = FEES_CAT; amt = f.fee; }
@@ -523,9 +593,9 @@ function spendByCategory(keep) { // keep(f) -> bool
     if (!by[k]) by[k] = { label: label, value: 0 };
     by[k].value += amt;
   });
+  Object.keys(by).forEach(function (k) { by[k].value = cents(by[k].value); });
   return by; // keyed by lower-case category
 }
-function inMonth(ym) { return function (f) { return monthKey(normDateStr(f.date)) === ym; }; }
 // Budgets are monthly. The month navigator only shows in Month mode; otherwise they track this month.
 function budgetMonth() { return financeRange === 'month' ? financeViewMonth() : monthKey(todayStr()); }
 function renderBudgets(ym, spent) {
@@ -535,9 +605,10 @@ function renderBudgets(ym, spent) {
     return { cat: b.category, limit: b.amount, spent: s, pct: s / b.amount };
   }).sort(function (a, b) { return b.pct - a.pct; });
   $('#budgetEmpty').hidden = rows.length > 0;
-  $('#budgetEdit').textContent = rows.length ? 'Edit' : 'Set budgets';
+  $('#budgetEditText').textContent = rows.length ? 'Edit budgets' : 'Set budgets';
   var totLimit = 0, totSpent = 0;
   rows.forEach(function (r) { totLimit += r.limit; totSpent += r.spent; });
+  totLimit = cents(totLimit); totSpent = cents(totSpent);
   var head = $('#budgetTotal');
   head.textContent = rows.length ? (totSpent <= totLimit ? money(totLimit - totSpent) + ' left' : money(totSpent - totLimit) + ' over') : '';
   head.classList.toggle('neg', totSpent > totLimit);
@@ -548,6 +619,10 @@ function renderBudgets(ym, spent) {
   flag.hidden = !over && !near;
   flag.textContent = over ? over + ' over' : near ? near + ' near limit' : '';
   flag.classList.toggle('is-warn', !over && near > 0);
+  var bar = $('#insightsBar');
+  bar.hidden = !rows.length;
+  bar.className = 'ins-bar' + (totSpent > totLimit ? ' is-over' : totLimit && totSpent >= totLimit * 0.8 ? ' is-warn' : '');
+  bar.firstChild.style.width = (totLimit ? Math.min(100, Math.round(totSpent / totLimit * 100)) : 0) + '%';
   $('#insightsSub').textContent = !rows.length ? 'Set monthly limits and see where your money goes'
     : totSpent <= totLimit ? money(totLimit - totSpent) + ' left of ' + money(totLimit) + ' · ' + monthLabel(ym)
     : money(totSpent - totLimit) + ' over ' + money(totLimit) + ' · ' + monthLabel(ym);
@@ -555,8 +630,8 @@ function renderBudgets(ym, spent) {
     var cls = r.pct > 1 ? 'is-over' : r.pct >= 0.8 ? 'is-warn' : '';
     var left = r.limit - r.spent;
     return '<li class="budget ' + cls + '">' +
-      '<div class="bud-top"><span class="bud-name">' + esc(catIcon(r.cat)) + ' ' + esc(r.cat) + '</span>' +
-      '<span class="bud-left">' + (left >= 0 ? esc(money(left)) + ' left' : esc(money(-left)) + ' over') + '</span></div>' +
+      '<div class="bud-top"><span class="bud-name">' + catChip(r.cat, 'sm') + '<span>' + esc(r.cat) + '</span></span>' +
+      '<span class="bud-left">' + (cls ? '<svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg> ' : '') + (left >= 0 ? esc(money(left)) + ' left' : esc(money(-left)) + ' over') + '</span></div>' +
       '<div class="progress bud-bar" role="progressbar" aria-label="' + esc(r.cat) + ' budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(r.pct * 100) + '">' +
       '<span style="width:' + Math.min(100, Math.round(r.pct * 100)) + '%"></span></div>' +
       '<p class="bud-sub">' + esc(money(r.spent)) + ' of ' + esc(money(r.limit)) + ' · ' + Math.round(r.pct * 100) + '%</p></li>';
@@ -577,7 +652,7 @@ function budgetNote(f) {
   var limit = budgetFor(f.category);
   if (!limit) return null;
   var ym = monthKey(f.date);
-  var hit = spendByCategory(inMonth(ym))[f.category.toLowerCase()];
+  var hit = spendByCategory(monthItems(ym))[f.category.toLowerCase()];
   var left = Math.round((limit - (hit ? hit.value : 0)) * 100) / 100;
   var when = ym === monthKey(todayStr()) ? 'this month' : 'in ' + monthLabel(ym);
   return { over: left < 0, near: left >= 0 && left <= limit * 0.2,
@@ -597,7 +672,7 @@ function openBudgetDialog() {
   $('#budgetFields').innerHTML = budgetCategories().map(function (c, i) {
     var v = budgetFor(c);
     var val = v ? formatAmount(v, 0) : '';
-    return '<li class="bud-field"><label for="bud' + i + '">' + esc(catIcon(c)) + ' ' + esc(c) + '</label>' +
+    return '<li class="bud-field"><label for="bud' + i + '">' + catChip(c, 'sm') + esc(c) + '</label>' +
       '<div class="bud-input"><span class="bud-peso" aria-hidden="true">₱</span><input id="bud' + i + '" data-cat="' + esc(c) + '" type="text" inputmode="decimal" autocomplete="off" placeholder="No limit" value="' + esc(val) + '"></div></li>';
   }).join('');
   openDialog($('#budgetDialog'));
@@ -611,11 +686,11 @@ function initBudgets() {
     try { $('#insightsClose').focus({ preventScroll: true }); } catch (e) {}
   });
   $('#insightsClose').addEventListener('click', closeInsights);
-  $('#insightsDialog').addEventListener('click', function (e) { if (e.target === e.currentTarget) closeInsights(); });
+  closeOnBackdrop($('#insightsDialog'), closeInsights);
   $('#budgetEdit').addEventListener('click', openBudgetDialog);
   $('#budgetClose').addEventListener('click', closeBudgetDialog);
   $('#budgetCancel').addEventListener('click', closeBudgetDialog);
-  $('#budgetDialog').addEventListener('click', function (e) { if (e.target === e.currentTarget) closeBudgetDialog(); });
+  closeOnBackdrop($('#budgetDialog'), closeBudgetDialog);
   $('#budgetFields').addEventListener('input', function (e) { if (e.target.matches('input')) formatAmountLive(e.target); });
   $('#budgetForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -634,21 +709,22 @@ function initBudgets() {
 }
 // One transaction row: the whole row is a button that opens the edit sheet.
 function txRow(f) {
-  var desc = f.description || f.note || ''; // f.note: very old saves
+  var desc = f.description || '';
   var title, meta, ico, amt;
   if (f.type === 'transfer') {
     title = 'Transfer';
     meta = esc(f.fromWallet || '?') + ' → ' + esc(f.toWallet || '?') +
       ((f.fee || 0) > 0 ? ' · fee ' + esc(money(f.fee)) : '') + (desc ? ' · ' + esc(desc) : '');
-    ico = '<span class="fin-ico transfer" aria-hidden="true"><svg class="ico"><use href="#i-swap"/></svg></span>';
+    ico = chip('swap', TRANSFER_COLOR, 'tx-ico');
     amt = '<span class="amt">' + esc(money(f.amount)) + '</span>';
   } else {
     var inc = f.type === 'income';
     title = esc(f.category);
     meta = [f.payMethod ? esc(f.payMethod) : '', desc ? esc(desc) : ''].filter(Boolean).join(' · ') || '—';
-    ico = '<span class="fin-ico ' + (inc ? 'income' : 'expense') + '" aria-hidden="true"><svg class="ico"><use href="#' + (inc ? 'i-in' : 'i-out') + '"/></svg></span>';
+    ico = catChip(f.category, 'tx-ico');
     amt = '<span class="amt ' + (inc ? 'pos' : 'neg') + '">' + (inc ? '+' : '−') + esc(money(f.amount)) + '</span>';
   }
+  if (recurById(f.recurId)) meta = '<svg class="ico tx-rep" aria-hidden="true"><use href="#i-repeat"/></svg>' + meta;
   var label = 'Edit ' + (f.type === 'transfer' ? 'transfer' : f.category) + ', ' + money(f.amount) + ', ' + niceDate(f.date);
   return '<li><button type="button" class="tx" data-edit-fin="' + esc(f.id) + '" aria-label="' + esc(label) + '">' + ico +
     '<span class="tx-main"><span class="tx-title">' + title + '</span><span class="tx-meta">' + meta + '</span></span>' +
@@ -667,6 +743,7 @@ function toggleFinanceType() {
     var on = b.dataset.fintype === t;
     b.classList.toggle('is-active', on);
     b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.tabIndex = on ? 0 : -1; // one Tab stop for the group; arrow keys move inside it
   });
   // A preset from the other type (e.g. "Salary" after switching to Expense) no longer fits.
   var cur = $('#finCategory').value.trim();
@@ -687,15 +764,15 @@ function toggleFinanceType() {
    stays the value store, so saving and editing read/write it as before. */
 var WALLET_PICKERS = ['finPay', 'finFrom', 'finTo'];
 function updateWalletBtn(id) {
-  $('#' + id + 'BtnText').textContent = $('#' + id).value || 'Cash';
+  var w = $('#' + id).value || 'Cash';
+  $('#' + id + 'BtnText').innerHTML = walletChip(w, 'sm') + '<span class="pk-name">' + esc(w) + '</span>';
 }
 function updatePayBtn() { WALLET_PICKERS.forEach(updateWalletBtn); }
 function renderWalletPicker(id) {
   var cur = $('#' + id).value;
   $('#' + id + 'Grid').innerHTML = PAY_METHODS.map(function (w) {
-    var st = WALLET_STYLE[w] || [w.charAt(0), '#64748b'];
-    return '<button type="button" class="cat-chip pay-chip" role="option" aria-selected="' + (w === cur) + '" data-wallet="' + esc(w) + '">' +
-      '<span class="w-avatar" style="--wc:' + st[1] + '" aria-hidden="true">' + esc(st[0]) + '</span><span class="cat-name">' + esc(w) + '</span></button>';
+    return '<button type="button" class="cat-chip pay-chip" aria-pressed="' + (w === cur) + '" data-wallet="' + esc(w) + '">' +
+      walletChip(w, 'sm') + '<span class="cat-name">' + esc(w) + '</span></button>';
   }).join('');
 }
 function openWalletPanel(id, open) {
@@ -732,14 +809,60 @@ function initPayPicker() {
 }
 
 /* ---------- category picker (on-screen chips instead of keyboard suggestions) ---------- */
-var CAT_PRESETS = {
-  expense: [['Groceries', '🛒'], ['Dining Out', '🍽️'], ['Transportation', '🚌'], ['Utilities', '💡'],
-    ['Subscriptions', '🔁'], ['Entertainment', '🎬'], ['Housing', '🏠'], ['Household', '🧺'],
-    ['Health & Wellness', '💊'], ['Education', '📚'], ['Taxes & Contributions', '🧾'], ['Savings', '🐷'],
-    ['Investments', '📈'], ['Other', '📦']],
-  income: [['Salary', '💼'], ['Bonus', '🎁'], ['Freelance', '💻'], ['Business Income', '🏪'],
-    ['Allowance', '💵'], ['Gift', '🎀'], ['Interest', '🏦'], ['Other', '📦']]
+var CAT_PRESETS = { // [name, icon id, color]
+  expense: [['Groceries', 'cart', '#16a34a'], ['Dining Out', 'utensils', '#ea580c'], ['Transportation', 'bus', '#2563eb'], ['Utilities', 'bolt', '#d97706'],
+    ['Subscriptions', 'tv', '#7c3aed'], ['Entertainment', 'film', '#db2777'], ['Housing', 'home', '#4f46e5'], ['Household', 'sofa', '#0d9488'],
+    ['Health & Wellness', 'heart', '#e11d48'], ['Education', 'book', '#0284c7'], ['Taxes & Contributions', 'receipt', '#64748b'], ['Savings', 'piggy', '#059669'],
+    ['Investments', 'trend', '#0891b2'], ['Other', 'box', '#64748b']],
+  income: [['Salary', 'briefcase', '#16a34a'], ['Bonus', 'star', '#d97706'], ['Freelance', 'laptop', '#2563eb'], ['Business Income', 'store', '#0d9488'],
+    ['Allowance', 'coins', '#059669'], ['Gift', 'gift', '#db2777'], ['Interest', 'percent', '#4f46e5'], ['Other', 'box', '#64748b']]
 };
+var TRANSFER_COLOR = '#4f46e5';
+// Your own categories get an icon from their name (first match wins); anything else gets a tag.
+var CAT_WORDS = [
+  [/gas|fuel|petrol|diesel|water/, 'droplet', '#0284c7'],
+  [/pet|dog|\bcat|vet/, 'paw', '#b45309'],
+  [/coffee|cafe|caf\u00e9|\btea\b|drink|milk/, 'cup', '#92400e'],
+  [/gym|fitness|\bsport|workout|exercise/, 'dumbbell', '#dc2626'],
+  [/load|phone|mobile|\bcell/, 'phone', '#475569'],
+  [/internet|wi-?fi|broadband|fib|data/, 'wifi', '#0891b2'],
+  [/shop|cloth|shoe|fashion|mall|lazada|shopee/, 'bag', '#c026d3'],
+  [/travel|trip|vacation|flight|hotel|holiday/, 'plane', '#0ea5e9'],
+  [/insur|emergency|security/, 'shield', '#0f766e'],
+  [/game|gaming/, 'gamepad', '#7c3aed'],
+  [/\bcar\b|parking|toll|motor|vehicle|grab|taxi|fare|commute|transport/, 'car', '#2563eb'],
+  [/family|parent|kid|child|baby|friend|support/, 'users', '#db2777'],
+  [/food|snack|lunch|dinner|breakfast|meal|restaurant|\beat/, 'utensils', '#ea580c'],
+  [/grocer|market/, 'cart', '#16a34a'],
+  [/rent|house|home|condo|apartment|mortgage/, 'home', '#4f46e5'],
+  [/electric|power|bill|utilit/, 'bolt', '#d97706'],
+  [/medic|doctor|hospital|dental|health|pharma|clinic/, 'heart', '#e11d48'],
+  [/school|tuition|book|course|class|study/, 'book', '#0284c7'],
+  [/subscri|netflix|spotify|youtube|stream/, 'tv', '#7c3aed'],
+  [/movie|cinema|entertain|concert/, 'film', '#db2777'],
+  [/tax|sss|philhealth|pag-?ibig|government|\bfees?\b/, 'receipt', '#64748b'],
+  [/sav|fund/, 'piggy', '#059669'],
+  [/invest|stock|crypto|mp2/, 'trend', '#0891b2'],
+  [/gift|donat|charit|church|tithe/, 'gift', '#db2777'],
+  [/salary|work|office|job|payroll/, 'briefcase', '#16a34a'],
+  [/loan|debt|credit|utang/, 'coins', '#b45309']
+];
+var catMetaCache = {};
+function catMeta(name) { // -> [icon id, color]
+  var k = String(name || '').toLowerCase(), m = catMetaCache[k], i;
+  if (m) return m;
+  if (k === 'transfer fees' || k === 'transfer') m = ['swap', TRANSFER_COLOR];
+  var all = CAT_PRESETS.expense.concat(CAT_PRESETS.income);
+  for (i = 0; !m && i < all.length; i++) if (all[i][0].toLowerCase() === k) m = [all[i][1], all[i][2]];
+  for (i = 0; !m && i < CAT_WORDS.length; i++) if (CAT_WORDS[i][0].test(k)) m = [CAT_WORDS[i][1], CAT_WORDS[i][2]];
+  if (!m) { // a stable color per name
+    var h = 0;
+    for (i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) % 360;
+    m = ['tag', 'hsl(' + h + ' 55% 45%)'];
+  }
+  return (catMetaCache[k] = m);
+}
+function catChip(name, cls) { var m = catMeta(name); return chip(m[0], m[1], cls); }
 // Soft hyphens (­) so long names break cleanly inside a narrow chip on any browser.
 var CAT_SHY = {
   'Transportation': 'Transpor­tation', 'Entertainment': 'Entertain­ment',
@@ -754,37 +877,32 @@ function catOptions() {
   var type = $('#finType').value === 'income' ? 'income' : 'expense';
   var opts = CAT_PRESETS[type].slice();
   var seen = {};
-  state.finance.slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).forEach(function (f) {
+  calc().sorted.forEach(function (f) {
     if (f.type !== type || !f.category) return;
     var key = f.category.toLowerCase();
     if (seen[key] || catIn(opts, f.category)) return;
     seen[key] = true;
-    if (Object.keys(seen).length <= 6) opts.splice(opts.length - 1, 0, [f.category, '🏷️']); // before "Other"
+    if (Object.keys(seen).length <= 6) opts.splice(opts.length - 1, 0, [f.category]); // before "Other"
   });
   // Keep an unsaved custom value (typed just now, or being edited) visible too.
   var cur = $('#finCategory').value.trim();
-  if (cur && !catIn(opts, cur)) opts.splice(opts.length - 1, 0, [cur, '🏷️']);
+  if (cur && !catIn(opts, cur)) opts.splice(opts.length - 1, 0, [cur]);
   return opts;
-}
-function catIcon(name) {
-  if (String(name).toLowerCase() === 'transfer fees') return '🔄';
-  var all = CAT_PRESETS.expense.concat(CAT_PRESETS.income);
-  for (var i = 0; i < all.length; i++) if (all[i][0].toLowerCase() === String(name).toLowerCase()) return all[i][1];
-  return '🏷️';
 }
 function renderCatPicker() {
   var cur = $('#finCategory').value.trim().toLowerCase();
   $('#finCatGrid').innerHTML = catOptions().map(function (c) {
     var sel = c[0].toLowerCase() === cur;
-    return '<button type="button" class="cat-chip" role="option" aria-selected="' + sel + '" data-cat="' + esc(c[0]) + '">' +
-      '<span class="cat-emo" aria-hidden="true">' + c[1] + '</span><span class="cat-name">' + esc(CAT_SHY[c[0]] || c[0]) + '</span></button>';
+    return '<button type="button" class="cat-chip" aria-pressed="' + sel + '" data-cat="' + esc(c[0]) + '">' +
+      catChip(c[0], 'sm') + '<span class="cat-name">' + esc(CAT_SHY[c[0]] || c[0]) + '</span></button>';
   }).join('') +
-    '<button type="button" class="cat-chip cat-chip-custom" data-cat-custom="1"><span class="cat-emo" aria-hidden="true">✏️</span><span class="cat-name">Custom…</span></button>';
+    '<button type="button" class="cat-chip cat-chip-custom" data-cat-custom="1">' + chip('edit', '#64748b', 'sm') + '<span class="cat-name">Custom…</span></button>';
 }
 function updateCatBtn() {
   var v = $('#finCategory').value.trim();
   var t = $('#finCatBtnText');
-  t.textContent = v ? catIcon(v) + '  ' + v : 'Choose…';
+  if (v) t.innerHTML = catChip(v, 'sm') + '<span class="pk-name">' + esc(v) + '</span>';
+  else t.textContent = 'Choose…';
   t.classList.toggle('picker-placeholder', !v);
 }
 function openCatPanel(open) {
@@ -841,8 +959,9 @@ function resetFinanceForm() {
   $('#financeForm').reset();
   $('#finDate').value = todayStr(); $('#finType').value = 'expense';
   $('#finPay').value = 'Cash'; openCatPanel(false); openPayPanel(false); toggleFinanceType();
+  fieldError($('#finAmount'), ''); fieldError($('#finFee'), '');
   $('#financeFormTitle').textContent = 'Add transaction';
-  $('#financeSubmit').textContent = 'Add';
+  $('#financeSubmitText').textContent = 'Add';
   $('#financeDelete').hidden = true;
 }
 function openDialog(d) {
@@ -863,6 +982,17 @@ function rehomeToast() {
 function closeDialog(d) {
   if (typeof d.close === 'function') d.close(); else d.removeAttribute('open');
   rehomeToast();
+}
+// Tapping the dimmed area behind a sheet closes it. A tap on the sheet's own padding also
+// reports the <dialog> as its target, so compare coordinates: only a tap outside the box
+// counts (otherwise a tap near the edge would throw away what was typed).
+function closeOnBackdrop(d, close) {
+  d.addEventListener('click', function (e) {
+    if (e.target !== d) return;
+    var r = d.getBoundingClientRect();
+    var inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    if (!inside && (e.clientX || e.clientY)) close();
+  });
 }
 // Esc closes a dialog without going through closeDialog; 'close' doesn't bubble, so capture it.
 document.addEventListener('close', function (e) { if (e.target.tagName === 'DIALOG') rehomeToast(); }, true);
@@ -894,60 +1024,66 @@ function initFinance() {
     });
   });
   $('#financeClose').addEventListener('click', closeFinanceDialog);
-  financeDialog().addEventListener('click', function (e) {
-    // e.target is the dialog for both backdrop clicks AND taps on its own padding,
-    // so compare coordinates against the dialog box.
-    var d = financeDialog();
-    if (e.target !== d) return;
-    var r = d.getBoundingClientRect();
-    var inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    if (!inside && (e.clientX || e.clientY)) closeFinanceDialog();
-  });
+  closeOnBackdrop(financeDialog(), closeFinanceDialog);
   $all('.type-seg .seg-btn').forEach(function (b) {
     b.addEventListener('click', function () { $('#finType').value = b.dataset.fintype; toggleFinanceType(); });
+  });
+  // Arrow keys move between Expense / Income / Transfer, like any radio group.
+  $('.type-seg').addEventListener('keydown', function (e) {
+    var step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    var btns = $all('.type-seg .seg-btn');
+    var next = btns[(btns.indexOf(document.activeElement) + step + btns.length) % btns.length];
+    $('#finType').value = next.dataset.fintype;
+    toggleFinanceType();
+    next.focus();
   });
   // ESC key. The 'close' event fires asynchronously, so skip the reset if the sheet
   // was already reopened (e.g. a quick tap on another transaction).
   financeDialog().addEventListener('close', function () { if (!financeDialog().open) resetFinanceForm(); });
   $('#finType').addEventListener('change', toggleFinanceType);
   var amtInput = $('#finAmount');
-  amtInput.addEventListener('input', function () { formatAmountLive(amtInput); });
+  amtInput.addEventListener('input', function () { formatAmountLive(amtInput); fieldError(amtInput, ''); });
   amtInput.addEventListener('blur', function () { formatAmountBlur(amtInput); });
   var feeInput = $('#finFee');
-  feeInput.addEventListener('input', function () { formatAmountLive(feeInput); });
+  feeInput.addEventListener('input', function () { formatAmountLive(feeInput); fieldError(feeInput, ''); });
   feeInput.addEventListener('blur', function () { formatAmountBlur(feeInput); });
   $all('#view-finance .toolbar .seg-btn').forEach(function (b) {
     b.addEventListener('click', function () {
-      $all('#view-finance .toolbar .seg-btn').forEach(function (x) { x.classList.remove('is-active'); });
-      b.classList.add('is-active');
+      $all('#view-finance .toolbar .seg-btn').forEach(function (x) {
+        x.classList.toggle('is-active', x === b);
+        x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
+      });
       financeRange = b.dataset.range;
+      txLimit = TX_PAGE;
       if (financeRange === 'month') financeMonth = monthKey(todayStr()); // "This month" jumps back to now
       renderFinance();
     });
   });
   var prevBtn = $('#finPrevMonth'), nextBtn = $('#finNextMonth'), picker = $('#finMonthPicker');
   if (prevBtn) prevBtn.addEventListener('click', function () {
-    financeMonth = shiftMonth(financeViewMonth(), -1); renderFinance();
+    financeMonth = shiftMonth(financeViewMonth(), -1); txLimit = TX_PAGE; renderFinance();
   });
   if (nextBtn) nextBtn.addEventListener('click', function () {
-    financeMonth = shiftMonth(financeViewMonth(), 1); renderFinance();
+    financeMonth = shiftMonth(financeViewMonth(), 1); txLimit = TX_PAGE; renderFinance();
   });
   if (picker) picker.addEventListener('change', function () {
-    if (/^\d{4}-\d{2}$/.test(picker.value)) { financeMonth = picker.value; renderFinance(); }
+    if (/^\d{4}-\d{2}$/.test(picker.value)) { financeMonth = picker.value; txLimit = TX_PAGE; renderFinance(); }
   });
   $('#financeForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var kind = $('#finType').value;
     var dateVal = normDateStr($('#finDate').value || todayStr());
-    if (!parseD(dateVal)) { alert('Please enter a valid date.'); return; }
+    if (!parseD(dateVal)) { showMsg('Please enter a valid date.', true); return; }
     if (kind === 'transfer') {
       var tAmount = parseAmount($('#finAmount').value);
       var feeRaw = $('#finFee').value.trim();
       var tFee = feeRaw === '' ? 0 : parseAmount(feeRaw);
       var fromW = $('#finFrom').value, toW = $('#finTo').value;
-      if (!(tAmount > 0)) { alert('Please enter an amount greater than 0 (e.g. 3,000.00).'); $('#finAmount').focus(); return; }
-      if (isNaN(tFee) || tFee < 0) { alert('Please enter a valid fee (0 or more).'); $('#finFee').focus(); return; }
-      if (fromW === toW) { alert('Pick two different wallets for a transfer.'); return; }
+      if (!(tAmount > 0)) { fieldError($('#finAmount'), 'Enter an amount above 0'); return; }
+      if (isNaN(tFee) || tFee < 0) { fieldError($('#finFee'), 'Enter 0 or more'); return; }
+      if (fromW === toW) { showMsg('Pick two different wallets for a transfer.', true); return; }
       var tobj = {
         id: editingFinanceId || uid(),
         type: 'transfer',
@@ -966,7 +1102,7 @@ function initFinance() {
       return;
     }
     var amount = parseAmount($('#finAmount').value);
-    if (!(amount > 0)) { alert('Please enter an amount greater than 0 (e.g. 10,000.00).'); $('#finAmount').focus(); return; }
+    if (!(amount > 0)) { fieldError($('#finAmount'), 'Enter an amount above 0'); return; }
     if (!$('#finCategory').value.trim()) { showMsg('Pick a category.', true); openCatPanel(true); return; }
     var isIncome = kind === 'income';
     var obj = {
@@ -985,8 +1121,8 @@ function initFinance() {
     savedMsg(obj, (isIncome ? 'Income' : 'Expense') + ' of ' + money(obj.amount) + ' saved' + (obj.recurId ? ', repeats monthly.' : '.'));
   });
   $('#financeList').addEventListener('click', function (e) {
+    if (dataFrom(e, 'data-tx-more')) { txLimit += TX_PAGE; renderFinance(); return; }
     var ed = dataFrom(e, 'data-edit-fin');
-    var del = dataFrom(e, 'data-del-fin');
     if (ed) {
       var f = state.finance.find(function (x) { return x.id === ed; });
       if (!f) return;
@@ -994,7 +1130,7 @@ function initFinance() {
       $('#finType').value = f.type;
       $('#finAmount').value = formatAmount(f.amount);
       $('#finCategory').value = f.category; $('#finDate').value = f.date;
-      $('#finDesc').value = f.description || f.note || '';
+      $('#finDesc').value = f.description || '';
       $('#finPay').value = f.payMethod || 'Cash';
       $('#finFrom').value = f.fromWallet || f.payMethod || 'Maya';
       $('#finTo').value = f.toWallet || 'GCash';
@@ -1002,14 +1138,9 @@ function initFinance() {
       $('#finRepeat').checked = !!recurById(f.recurId);
       toggleFinanceType();
       $('#financeFormTitle').textContent = 'Edit transaction';
-      $('#financeSubmit').textContent = 'Save';
+      $('#financeSubmitText').textContent = 'Save';
       $('#financeDelete').hidden = false;
       openFinanceDialog();
-    }
-    if (del) {
-      deleteWithUndo('Transaction deleted.', function () {
-        state.finance = state.finance.filter(function (x) { return x.id !== del; });
-      });
     }
   });
 }
@@ -1037,6 +1168,7 @@ function dueDate(r, ym) { return ym + '-' + String(Math.min(r.day, daysIn(ym))).
 // The next month this template still has to be added for (after lastAdded).
 function nextDue(r) { var ym = shiftMonth(r.lastAdded, 1); return { ym: ym, date: dueDate(r, ym) }; }
 function recurTitle(r) { return r.type === 'transfer' ? 'Transfer ' + (r.fromWallet || '?') + ' → ' + (r.toWallet || '?') : (r.description || r.category); }
+function recurChip(r) { return r.type === 'transfer' ? chip('swap', TRANSFER_COLOR, 'sm') : catChip(r.category, 'sm'); }
 function ordinal(n) { var v = n % 100; return n + (v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'); }
 function renderRecurring() {
   var t = todayStr();
@@ -1048,8 +1180,8 @@ function renderRecurring() {
   $('#recurDueList').innerHTML = due.map(function (x) {
     var r = x.r, inc = r.type === 'income';
     var amt = r.type === 'transfer' ? money(r.amount) : (inc ? '+' : '−') + money(r.amount);
-    return '<li class="due-row"><div class="due-text"><span class="due-title">' + esc(recurTitle(r)) + '</span>' +
-      '<span class="due-meta">' + esc(r.type === 'transfer' ? 'Transfer' : r.category) + ' · due ' + esc(niceDate(x.n.date)) + '</span></div>' +
+    return '<li class="due-row">' + recurChip(r) + '<div class="due-text"><span class="due-title">' + esc(recurTitle(r)) + '</span>' +
+      '<span class="due-meta">Due ' + esc(niceDate(x.n.date)) + '</span></div>' +
       '<span class="amt ' + (r.type === 'transfer' ? '' : inc ? 'pos' : 'neg') + '">' + esc(amt) + '</span>' +
       '<div class="due-actions"><button type="button" class="btn btn-sm" data-recur-add="' + esc(r.id) + '">Add</button>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-recur-skip="' + esc(r.id) + '">Skip</button></div></li>';
@@ -1060,8 +1192,8 @@ function renderRecurring() {
   $('#recurCard').hidden = !list.length;
   $('#recurList').innerHTML = list.map(function (r) {
     var inc = r.type === 'income';
-    return '<li class="rec-row"><div class="due-text"><span class="due-title">' + esc(recurTitle(r)) + '</span>' +
-      '<span class="due-meta">Every ' + esc(ordinal(r.day)) + ' · next ' + esc(niceDate(nextDue(r).date)) + '</span></div>' +
+    return '<li class="rec-row">' + recurChip(r) + '<div class="due-text"><span class="due-title">' + esc(recurTitle(r)) + '</span>' +
+      '<span class="due-meta">' + esc(ordinal(r.day)) + ' · next ' + esc(niceDate(nextDue(r).date)) + '</span></div>' +
       '<span class="amt ' + (r.type === 'transfer' ? '' : inc ? 'pos' : 'neg') + '">' + esc(money(r.amount)) + '</span>' +
       '<button type="button" class="btn btn-ghost btn-icon" data-recur-stop="' + esc(r.id) + '" aria-label="Stop repeating ' + esc(recurTitle(r)) + '"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button></li>';
   }).join('');
@@ -1092,43 +1224,60 @@ function initRecurring() {
 }
 
 /* ---------- spending by category + wallets ---------- */
-function hBars(rows) { // rows: [{label, value}]
+function hBars(rows, total) { // rows: [{label, value}], largest first; total = all spending in the period
   var max = Math.max.apply(null, [1].concat(rows.map(function (r) { return r.value; })));
   return '<ul class="hbars">' + rows.map(function (r) {
     var pct = Math.max(1, Math.round(r.value / max * 100));
-    return '<li><div class="hb-head"><span class="hb-label">' + esc(r.label) + '</span><span class="amt">' + esc(money(r.value)) + '</span></div>' +
-      '<div class="hb-track"><span style="width:' + pct + '%"></span></div></li>';
+    var share = total > 0 ? Math.round(r.value / total * 100) : 0;
+    return '<li>' + (r.more ? chip('list', '#64748b', 'sm') : catChip(r.label, 'sm')) + '<div class="hb-body"><div class="hb-head"><span class="hb-label">' + esc(r.label) + '</span>' +
+      '<span class="hb-val"><span class="hb-share">' + (share || !r.value ? share : '&lt;1') + '%</span> <span class="amt">' + esc(money(r.value)) + '</span></span></div>' +
+      '<div class="hb-bar" aria-hidden="true"><span style="width:' + pct + '%"></span></div></div></li>';
   }).join('') + '</ul>';
 }
 var RANGE_LABEL = { today: 'Today', week: 'This week', all: 'All time' };
+var CHART_ROWS = 8; // categories listed before the rest are folded into one row
 function renderSpendChart(byCat, label) {
-  var rows = Object.keys(byCat).map(function (k) { return byCat[k]; })
-    .sort(function (x, y) { return y.value - x.value; }).slice(0, 8);
+  var all = Object.keys(byCat).map(function (k) { return byCat[k]; })
+    .sort(function (x, y) { return y.value - x.value; });
+  var total = all.reduce(function (a, r) { return a + r.value; }, 0), rows = all;
+  if (all.length > CHART_ROWS + 1) { // keep the smaller ones as one row, so the shares still add up
+    var tail = all.slice(CHART_ROWS);
+    rows = all.slice(0, CHART_ROWS).concat({ label: tail.length + ' more categories', more: true,
+      value: cents(tail.reduce(function (a, r) { return a + r.value; }, 0)) });
+  }
   $('#spendMonth').textContent = '· ' + label;
-  $('#chartSpendCat').innerHTML = rows.length ? hBars(rows) : '<p class="empty">No spending ' + (label === 'All time' ? 'yet' : 'for ' + esc(label)) + '.</p>';
+  $('#chartSpendCat').innerHTML = rows.length ? hBars(rows, total) : '<p class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-chart"/></svg>No spending ' + (label === 'All time' ? 'yet' : 'for ' + esc(label)) + '.</p>';
 }
 function renderWallets() {
   paintWallets($('#finWalletBalances'), $('#finWalletEmpty'), $('#finWalletTotal'));
 }
-var WALLET_STYLE = { // [initials, color]
-  'Cash': ['₱', '#16a34a'], 'GCash': ['G', '#2563eb'], 'Maya': ['M', '#0d9488'],
-  'Debit Card': ['DC', '#7c3aed'], 'Credit Card': ['CC', '#ea580c'], 'Bank Transfer': ['B', '#4f46e5'], 'Other': ['•', '#64748b']
+var WALLET_STYLE = { // [icon id or initial, color]; GCash and Maya keep their initials so they stay easy to tell apart
+  'Cash': ['i-cash', '#16a34a'], 'GCash': ['G', '#2563eb'], 'Maya': ['M', '#0d9488'],
+  'Debit Card': ['i-finance', '#7c3aed'], 'Credit Card': ['i-finance', '#ea580c'], 'Bank Transfer': ['i-bank', '#4f46e5'], 'Other': ['i-wallet', '#64748b']
 };
+// Small rounded tile with an icon (or an initial), tinted with the given color.
+function chip(icon, color, cls) {
+  return '<span class="w-avatar ' + (cls || '') + '" style="--wc:' + color + '" aria-hidden="true"><svg class="ico"><use href="#i-' + icon + '"/></svg></span>';
+}
+function walletChip(w, cls) {
+  var st = WALLET_STYLE[w] || [String(w || '?').charAt(0).toUpperCase(), '#64748b'];
+  if (st[0].indexOf('i-') === 0) return chip(st[0].slice(2), st[1], cls);
+  return '<span class="w-avatar ' + (cls || '') + '" style="--wc:' + st[1] + '" aria-hidden="true">' + esc(st[0]) + '</span>';
+}
 function paintWallets(box, emptyEl, totalEl) {
   if (!box) return;
   var rows = walletBalances();
   var hasActivity = state.finance.length > 0 || state.openings.length > 0;
   if (emptyEl) emptyEl.style.display = hasActivity ? 'none' : '';
   box.style.display = hasActivity ? '' : 'none';
-  var total = rows.reduce(function (a, r) { return a + r.balance; }, 0);
+  var total = cents(rows.reduce(function (a, r) { return a + r.balance; }, 0));
   if (totalEl) {
     totalEl.textContent = hasActivity ? money(total) : '';
     totalEl.classList.toggle('neg', total < 0);
   }
   box.innerHTML = rows.map(function (r) {
-    var st = WALLET_STYLE[r.wallet] || [r.wallet.charAt(0).toUpperCase(), '#64748b'];
     var cls = r.balance < 0 ? 'neg' : (r.balance > 0 ? 'pos' : 'muted');
-    return '<div class="wallet"><span class="w-avatar" style="--wc:' + st[1] + '" aria-hidden="true">' + esc(st[0]) + '</span>' +
+    return '<div class="wallet">' + walletChip(r.wallet) +
       '<span class="w-text"><span class="w-name">' + esc(r.wallet) + '</span>' +
       '<span class="w-amt ' + cls + '">' + esc(money(r.balance)) + '</span></span></div>';
   }).join('');
@@ -1384,15 +1533,54 @@ function promptInstall() {
       : 'Open the browser menu (⋮) → “Add to Home screen” or “Install app”. Then it opens fullscreen and works offline.';
   }
 }
+// The service worker serves the app from its cache (instant start, works offline) and looks
+// for a newer version by itself a few seconds after every launch. When it finds one, it tells
+// us here. We only ask it ourselves when the app has stayed open a long time, or on request.
+var swReg = null, lastUpdateCheck = 0, manualUpdateCheck = false;
+var UPDATE_CHECK_EVERY = 30 * 60 * 1000;
+function swTell(msg) {
+  var sw = navigator.serviceWorker.controller || (swReg && swReg.active);
+  if (sw) sw.postMessage(msg);
+  return !!sw;
+}
+function checkForUpdate(manual) {
+  if (!swReg) { if (manual) showMsg('Updates are checked when the app is opened from its web address.', true); return; }
+  lastUpdateCheck = Date.now();
+  manualUpdateCheck = !!manual;
+  try { swReg.update().catch(function () {}); } catch (e) {}
+  if (!swTell({ type: 'check-update' }) && manual) showMsg('Still setting up offline use. Try again in a moment.');
+}
 function initPWA() {
   // Offline cache (needs http(s); file:// skips silently).
   if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      var d = e.data || {}, type = d.type;
+      if (type === 'version') { $('#appVersion').textContent = d.version || ''; return; }
+      if (type === 'update-ready') {
+        $('#updateNudge').hidden = false;
+        if (manualUpdateCheck) showMsg('Update downloaded. Reload to use it.');
+      } else if (manualUpdateCheck && type === 'up-to-date') showMsg('You have the latest version.');
+      else if (manualUpdateCheck && type === 'check-failed') showMsg('Could not check for updates. Are you offline?', true);
+      if (type) manualUpdateCheck = false;
+    });
     window.addEventListener('load', function () {
       try {
-        navigator.serviceWorker.register('./sw.js').catch(function () {});
+        navigator.serviceWorker.register('./sw.js').then(function (reg) {
+          swReg = reg;
+          lastUpdateCheck = Date.now(); // the worker checks on its own right after a launch
+          $('#checkUpdate').hidden = false;
+          swTell({ type: 'version' });  // shown in the footer, to see which build a phone is running
+        }).catch(function () {});
       } catch (e) {}
     });
+    // Installed apps stay open for days: look again when coming back to it.
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible' && swReg && Date.now() - lastUpdateCheck > UPDATE_CHECK_EVERY) checkForUpdate(false);
+    });
   }
+  $('#checkUpdate').addEventListener('click', function () { checkForUpdate(true); });
+  $('#updateReload').addEventListener('click', function () { location.reload(); });
+  $('#updateLater').addEventListener('click', function () { $('#updateNudge').hidden = true; });
   window.addEventListener('beforeinstallprompt', function (e) {
     e.preventDefault();
     deferredInstallPrompt = e;
@@ -1418,6 +1606,7 @@ function initPWA() {
 var renderedDay = todayStr();
 function renderAll() {
   renderedDay = todayStr();
+  calcCache = null;
   renderFinance(); renderWallets(); renderRecurring();
   renderBackupNudge(); updateStorageInfo();
 }
@@ -1431,14 +1620,31 @@ function checkDayRollover() {
   if (financeMonth === monthKey(prev)) financeMonth = monthKey(t);
   renderAll();
 }
+// Another tab or window of the app saved something: take its data, so that the next save from
+// here adds to it instead of silently replacing it with this tab's older copy.
+function syncFromStorage() {
+  if (readRev() === storeRev) return;
+  load();
+  undoSnap = null; // an Undo from here would bring the older copy back
+  var t = $('#toast');
+  if (t && t.classList.contains('has-action')) t.hidden = true;
+  renderAll();
+}
 document.addEventListener('DOMContentLoaded', function () {
   load();
   initTheme();
   initFinance(); initBudgets(); initWalletBalances(); initRecurring(); initDataButtons();
   initPWA();
   renderAll();
+  window.addEventListener('storage', function (e) {
+    if (e.key === null || e.key === STORE_KEY || e.key === REV_KEY) syncFromStorage();
+    else if (e.key === THEME_KEY) applyTheme(currentTheme());
+    else if (e.key === BACKUP_KEY || e.key === BACKUP_SNOOZE_KEY) { renderBackupNudge(); updateStorageInfo(); }
+  });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') checkDayRollover();
+    if (document.visibilityState !== 'visible') return;
+    syncFromStorage(); // in case this window slept through the storage event
+    checkDayRollover();
   });
   window.addEventListener('focus', checkDayRollover);
   setInterval(checkDayRollover, 60 * 1000);

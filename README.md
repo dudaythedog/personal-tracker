@@ -6,15 +6,16 @@ One page: balance, wallets and transactions. Budgets and spending by category op
 
 ## Features
 
-- **Transactions:** income / expense / transfer with amount (₱, auto-comma), category (on-screen picker with presets plus your own), payment method (Cash, GCash, Maya, cards, bank), date and description. Grouped by day; tap a row to edit. Month / Week / Today / All filter and a month navigator.
+- **Transactions:** income / expense / transfer with amount (₱, auto-comma), category (on-screen picker with presets plus your own), payment method (Cash, GCash, Maya, cards, bank), date and description. Grouped by day, each with its category icon; tap a row to edit. Month / Week / Today / All filter and a month navigator. Long lists show 100 rows at a time with **Show older**, so years of data stay fast.
 - **Balance:** month income and expenses, plus a balance that carries over from earlier months.
 - **Transfers** (e.g. Maya → GCash) move money between wallets without counting as spending; only the fee counts as an expense.
 - **Wallets:** all-time balance per payment method, derived from your transactions plus an optional starting balance. **Set balances** lets you type what each wallet really holds now (minus for card debt); the difference is saved as that wallet's starting balance, so Wallets and Balance match your real accounts.
 - **Budgets:** a monthly limit per expense category (and transfer fees), showing what is left for the viewed month (amber at 80%, red when over). Saving an expense in a budgeted category tells you what is left, e.g. "Dining Out: ₱110.00 left this month" (amber when nearly used up, red when over).
 - **Repeats monthly:** turn on "Repeat every month" in a transaction (expense, income or transfer). On that day each month a "due" card asks you to **Add** or **Skip** it; day 31 falls on the last day of shorter months. The Repeats monthly card lists them and stops one with ×.
-- **Spending by category** for the viewed month.
-- **Data:** a reminder when you have not backed up in 14 days (or ever; "Later" snoozes 3 days), JSON backup download, import with Replace/Merge, reset all (double confirm). Deleting a transaction shows an **Undo** toast instead of a confirm popup. Corrupted storage is detected and backed up, never crashes.
-- **Design:** mobile-first (tuned for ~384px phones like the Galaxy S23 Ultra), floating + button, bottom-sheet dialogs with sticky actions, auto light/dark via `prefers-color-scheme` + manual toggle (Auto → Light → Dark), semantic HTML, keyboard-friendly. Zero dependencies and no build step.
+- **Spending by category** for the viewed month, ranked, with each category's share of the total. The eight largest are listed; smaller ones are folded into one "N more categories" row so the shares still add up.
+- **Icons:** every preset category and wallet has its own icon (one inline SVG sprite, no emoji, so it looks the same on every phone). Your own categories get one from their name ("Gym", "Pets", "Coffee", "Gas", "Load"...) or a tag in a color that stays the same for that name.
+- **Data:** a reminder when you have not backed up in 14 days (or ever; "Later" snoozes 3 days), JSON backup download, import with Replace/Merge, reset all (double confirm). Deleting a transaction shows an **Undo** toast instead of a confirm popup. Corrupted storage is detected and backed up, never crashes. If the app is open in two tabs or windows (say the installed app and a browser tab), a save in one is picked up by the other, so neither overwrites the other's changes. Once you have data, the app asks the browser to keep its storage from being cleared automatically when the device runs low on space (Chrome grants this to installed apps without asking).
+- **Design:** mobile-first (tuned for ~384px phones like the Galaxy S23 Ultra), floating + button, bottom-sheet dialogs with sticky actions, auto light/dark via `prefers-color-scheme` + manual toggle (Auto → Light → Dark), semantic HTML, keyboard-friendly. A mistyped amount is flagged beside the field's label instead of in a popup, and hover effects are limited to devices with a mouse. From 900px wide, the summary cards sit beside the transactions. Zero dependencies and no build step.
 
 > This app used to also track habits, health and goals/tasks. Those sections were removed; any old data from them is kept untouched (as `legacy` in storage and backups), so nothing was lost. Import → Replace keeps it unless the file has its own copy, Merge never duplicates it, and Reset says how many old records it will delete.
 
@@ -27,7 +28,7 @@ One page: balance, wallets and transactions. Budgets and spending by category op
 | `sw.js` / `manifest.webmanifest` / `icons/` | Offline cache + installable app (PWA). |
 | `app.js` | One `state` object, single `save()`/`load()`, schema `version` + `migrate()`. Small functions per feature. |
 
-Total size is well under 100 KB.
+About 180 KB unminified in total, icons included (under 60 KB over the wire with GitHub Pages' compression).
 
 ## Deploy on GitHub Pages
 
@@ -46,7 +47,7 @@ Total size is well under 100 KB.
 4. **Enable Pages:** GitHub repo → **Settings → Pages** → under *Build and deployment*, Source: **Deploy from a branch**, Branch: **main** / **(root)** → Save.
 5. Wait ~1 minute, then open `https://YOUR-USERNAME.github.io/personal-tracker/`.
 
-Updates: edit files, commit, push — Pages redeploys automatically. No build step. The service worker is network-first, so phones pick up the new version on the next load (the cached copy is only used offline). Bump `CACHE` in `sw.js` when you change files so old caches get cleaned up.
+Updates: edit files, commit, push — Pages redeploys automatically. No build step. The service worker serves the app from its cache first, so it opens instantly even on a bad connection, and checks for a newer version in the background: by itself a few seconds after the app is opened, when you come back to an app that has been open for 30 minutes, or with **Check for updates** at the bottom of the page. When it finds one, an **Update ready** banner offers **Reload**; otherwise the new version is simply there the next time the app is opened. All files are swapped together, so the app never runs a mix of two versions, and because the worker checks on its own, even a deploy with a broken `app.js` is replaced once a fixed one is pushed (open the app, wait a few seconds, open it again). Bump `VERSION` in `sw.js` on each deploy: it is not required for updates to arrive, but it downloads the new files into a fresh cache, cleans up the old one, and is the version shown next to **Check for updates**, which tells you which build a phone is running.
 
 > Local preview: just double-click `index.html`, or run `python3 -m http.server` in the folder and open `http://localhost:8000`. No internet needed after first load (there are zero external requests).
 

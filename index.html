@@ -8,6 +8,18 @@
 <meta name="theme-color" content="#12151b" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <title>Finance Tracker</title>
+<script>
+/* Apply a manually chosen theme before first paint (no light/dark flash). */
+(function () {
+  try {
+    var t = localStorage.getItem('personal-tracker-theme');
+    if (t !== 'light' && t !== 'dark') return;
+    document.documentElement.setAttribute('data-theme', t);
+    var m = document.querySelectorAll('meta[name="theme-color"]');
+    for (var i = 0; i < m.length; i++) m[i].setAttribute('content', t === 'dark' ? '#12151b' : '#ffffff');
+  } catch (e) {}
+})();
+</script>
 <link rel="stylesheet" href="./style.css">
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
@@ -39,6 +51,53 @@
     <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M17 2.5l3 3-3 3"/><path d="M4 11.5V10a4.5 4.5 0 0 1 4.5-4.5H20"/><path d="M7 21.5l-3-3 3-3"/><path d="M20 12.5V14a4.5 4.5 0 0 1-4.5 4.5H4"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16v-5M12 16V6M17 16v-8"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <!-- UI -->
+    <symbol id="i-wallet" viewBox="0 0 24 24"><rect x="3.5" y="7" width="17" height="13" rx="2.5"/><path d="M6 7l9.5-3a1.5 1.5 0 0 1 2 1.4V7"/><path d="M16 13.5h1"/></symbol>
+    <symbol id="i-cash" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="11" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></symbol>
+    <symbol id="i-bank" viewBox="0 0 24 24"><path d="M3.5 9.5L12 4l8.5 5.5z"/><path d="M6 10v7M10 10v7M14 10v7M18 10v7"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8.5 6.5H20M8.5 12H20M8.5 17.5H20"/><path d="M4 6.5h.01M4 12h.01M4 17.5h.01"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="3"/><path d="M4.5 6v12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3V6"/><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3.5h11.5l4 4V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5z"/><path d="M7.5 3.5v5h8v-5"/><path d="M7.5 20.5v-7h9v7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4L2.8 19.5h18.4z"/><path d="M12 10v4.5"/><path d="M12 17.2h.01"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l.8-4L15.5 5.3a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6L8 19.2z"/><path d="M13.5 7.5l3 3"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 4.5v7.2a2 2 0 0 0 .6 1.4l7.3 7.3a2 2 0 0 0 2.8 0l6.2-6.2a2 2 0 0 0 0-2.8L13.1 4.1a2 2 0 0 0-1.4-.6H4.5a1 1 0 0 0-1 1z"/><path d="M8 8h.01"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12h.01"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 4.5v5h-5"/><path d="M19.7 9.5A8 8 0 1 0 20 14"/></symbol>
+    <!-- categories -->
+    <symbol id="i-cart" viewBox="0 0 24 24"><path d="M2.5 4h2.6l2.3 10.5h10.4L20 7H6"/><circle cx="9" cy="18.5" r="1.4"/><circle cx="16.5" cy="18.5" r="1.4"/></symbol>
+    <symbol id="i-utensils" viewBox="0 0 24 24"><path d="M5 3v5a2.5 2.5 0 0 0 5 0V3"/><path d="M7.5 3v18"/><path d="M17 21V3c-2.5 1.5-3.5 4.5-3.5 8.5H17"/></symbol>
+    <symbol id="i-bus" viewBox="0 0 24 24"><rect x="4.5" y="3.5" width="15" height="14" rx="2.5"/><path d="M4.5 11.5h15"/><path d="M8 14.5h.01M16 14.5h.01"/><path d="M7.5 17.5V20M16.5 17.5V20"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5L5 13.5h6l-1 8 8-11h-6z"/></symbol>
+    <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8.5 20.5h7"/><path d="M10.5 9v4l3.5-2z"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M8 4v16M16 4v16M3.5 9H8M3.5 15H8M16 9h4.5M16 15h4.5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11L12 3.5l8.5 7.5"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/></symbol>
+    <symbol id="i-sofa" viewBox="0 0 24 24"><path d="M6.5 10V8a3 3 0 0 1 3-3h5a3 3 0 0 1 3 3v2"/><path d="M3.5 12a2 2 0 0 1 4 0v2.5h9V12a2 2 0 0 1 4 0v6h-17z"/><path d="M6 18v2M18 18v2"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7.5 2.8C19.5 15.4 12 20 12 20z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6.5C10.5 5 8 4.5 3.5 4.5v13c4.5 0 7 .5 8.5 2 1.5-1.5 4-2 8.5-2v-13c-4.5 0-7 .5-8.5 2z"/><path d="M12 6.5v13"/></symbol>
+    <symbol id="i-receipt" viewBox="0 0 24 24"><path d="M6 3.5h12v17l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5-2 1.5z"/><path d="M9 8.5h6M9 12.5h6"/></symbol>
+    <symbol id="i-piggy" viewBox="0 0 24 24"><path d="M5 11a6.5 5.5 0 0 1 6.5-5.5H14l3-1.5v3a5.5 5.5 0 0 1 2 3h1.5v3.5H19a6 6 0 0 1-2 2.5V19h-3v-1.5h-3V19H8v-2.5A5.5 5.5 0 0 1 5 11z"/><path d="M15.5 10.5h.01"/><path d="M9.5 8.5h3"/></symbol>
+    <symbol id="i-trend" viewBox="0 0 24 24"><path d="M3.5 17l5.5-5.5 4 4L20.5 8"/><path d="M15 8h5.5v5.5"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-briefcase" viewBox="0 0 24 24"><rect x="3" y="7.5" width="18" height="12" rx="2.5"/><path d="M9 7.5V6a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1.5"/><path d="M3 13h18"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 18.5h19"/></symbol>
+    <symbol id="i-store" viewBox="0 0 24 24"><path d="M4.5 12.5V20h15v-7.5"/><path d="M3 9.5L4.5 4h15L21 9.5a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z"/><path d="M10 20v-4.5h4V20"/></symbol>
+    <symbol id="i-coins" viewBox="0 0 24 24"><circle cx="9" cy="9" r="5.5"/><path d="M14.5 9.6a5.5 5.5 0 1 1-4.9 4.9"/></symbol>
+    <symbol id="i-gift" viewBox="0 0 24 24"><rect x="3.5" y="8.5" width="17" height="4"/><path d="M5 12.5V20h14v-7.5"/><path d="M12 8.5V20"/><path d="M12 8.5C10.5 5 8 3.5 7 5.5s1.5 3 5 3c3.5 0 6-1 5-3s-3.5-.5-5 3z"/></symbol>
+    <symbol id="i-percent" viewBox="0 0 24 24"><path d="M18.5 5.5l-13 13"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/></symbol>
+    <symbol id="i-paw" viewBox="0 0 24 24"><circle cx="6.5" cy="10" r="1.6"/><circle cx="12" cy="6.5" r="1.6"/><circle cx="17.5" cy="10" r="1.6"/><path d="M12 12c-2.5 0-5 2.5-5 5 0 1.5 1.2 2.3 2.5 2 1-.2 1.5-.5 2.5-.5s1.5.3 2.5.5c1.3.3 2.5-.5 2.5-2 0-2.5-2.5-5-5-5z"/></symbol>
+    <symbol id="i-cup" viewBox="0 0 24 24"><path d="M5 9h12v5a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5z"/><path d="M17 10.5h1.5a2.5 2.5 0 0 1 0 5H17"/><path d="M9 3v2.5M13 3v2.5"/></symbol>
+    <symbol id="i-droplet" viewBox="0 0 24 24"><path d="M12 3.5s6.5 6.3 6.5 11a6.5 6.5 0 0 1-13 0c0-4.7 6.5-11 6.5-11z"/></symbol>
+    <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5.5 8h13l1 12.5h-15z"/><path d="M9 8V7a3 3 0 0 1 6 0v1"/></symbol>
+    <symbol id="i-dumbbell" viewBox="0 0 24 24"><path d="M6.5 7v10M3.5 9.5v5M17.5 7v10M20.5 9.5v5M6.5 12h11"/></symbol>
+    <symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 3.5L10.5 14"/><path d="M21 3.5l-6.5 17-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.5-3.2 7.8-7.5 9.5-4.3-1.7-7.5-5-7.5-9.5V6z"/></symbol>
+    <symbol id="i-gamepad" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M7.5 10.5v3M6 12h3"/><path d="M15 13h.01M17.5 11h.01"/></symbol>
+    <symbol id="i-car" viewBox="0 0 24 24"><path d="M5 11l1.5-4.5A2 2 0 0 1 8.4 5h7.2a2 2 0 0 1 1.9 1.5L19 11"/><rect x="3" y="11" width="18" height="6" rx="2"/><path d="M6.5 17v2M17.5 17v2M7 14h.01M17 14h.01"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0"/><path d="M6.5 13a8 8 0 0 1 11 0"/><path d="M12 17.5h.01"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18.5 14.5a6.5 6.5 0 0 1 3 5.5"/></symbol>
   </defs>
 </svg>
 
@@ -77,8 +136,19 @@
       </div>
       <button type="button" class="btn fab" id="openFinanceModal" aria-label="Add transaction"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg> <span class="fab-label">Add transaction</span></button>
     </div>
+    <div id="updateNudge" class="card backup-nudge update-nudge" role="region" aria-labelledby="updateNudgeTitle" hidden>
+      <span class="bn-ico" aria-hidden="true"><svg class="ico"><use href="#i-refresh"/></svg></span>
+      <div class="bn-text">
+        <strong id="updateNudgeTitle">Update ready</strong>
+        <span class="muted-sm">A newer version of the app was downloaded. Reload to use it.</span>
+      </div>
+      <div class="bn-actions">
+        <button id="updateReload" type="button" class="btn btn-sm"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg> Reload</button>
+        <button id="updateLater" type="button" class="btn btn-ghost btn-sm">Later</button>
+      </div>
+    </div>
     <div id="backupNudge" class="card backup-nudge" role="region" aria-labelledby="backupNudgeTitle" hidden>
-      <span class="bn-ico" aria-hidden="true">💾</span>
+      <span class="bn-ico" aria-hidden="true"><svg class="ico"><use href="#i-save"/></svg></span>
       <div class="bn-text">
         <strong id="backupNudgeTitle">No backup yet</strong>
         <span class="muted-sm">Your data lives only on this device. Save a copy in case it gets cleared.</span>
@@ -93,26 +163,28 @@
       <ul id="recurDueList" class="due-list"></ul>
     </div>
     <div class="toolbar fin-toolbar">
-      <div class="seg" role="group" aria-label="Finance date filter">
-        <button type="button" data-range="month" class="seg-btn is-active">Month</button>
-        <button type="button" data-range="week" class="seg-btn">Week</button>
-        <button type="button" data-range="today" class="seg-btn">Today</button>
-        <button type="button" data-range="all" class="seg-btn">All</button>
+      <div class="seg" role="group" aria-label="Transactions to list">
+        <button type="button" data-range="month" class="seg-btn is-active" aria-pressed="true">Month</button>
+        <button type="button" data-range="week" class="seg-btn" aria-pressed="false">Week</button>
+        <button type="button" data-range="today" class="seg-btn" aria-pressed="false">Today</button>
+        <button type="button" data-range="all" class="seg-btn" aria-pressed="false">All</button>
       </div>
     </div>
+    <div class="fin-layout">
+    <div class="fin-side">
     <div class="grid fin-top">
       <div class="fin-col">
       <article class="card balance-card">
-        <h3>Balance <span class="muted-sm" id="finBalanceMonth"></span></h3>
+        <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-finance"/></svg>Balance <span class="muted-sm" id="finBalanceMonth"></span></h3>
         <p class="big balance-big" id="finBalance">–</p>
         <p class="muted small" id="finBalanceSub"></p>
         <div class="split">
           <div class="split-item">
-            <span class="split-label"><span class="dot pos-bg" aria-hidden="true"></span>Income <span class="muted-sm" id="finIncomeMonth"></span></span>
+            <span class="split-label"><span class="split-ico pos" aria-hidden="true"><svg class="ico"><use href="#i-in"/></svg></span>Income <span class="muted-sm" id="finIncomeMonth"></span></span>
             <p class="split-value pos" id="finIncome">–</p>
           </div>
           <div class="split-item">
-            <span class="split-label"><span class="dot neg-bg" aria-hidden="true"></span>Expenses <span class="muted-sm" id="finExpenseMonth"></span></span>
+            <span class="split-label"><span class="split-ico neg" aria-hidden="true"><svg class="ico"><use href="#i-out"/></svg></span>Expenses <span class="muted-sm" id="finExpenseMonth"></span></span>
             <p class="split-value neg" id="finExpense">–</p>
           </div>
         </div>
@@ -122,33 +194,53 @@
         <span class="ins-text">
           <span class="ins-title">Budgets &amp; spending <span class="ins-flag" id="insightsFlag" hidden></span></span>
           <span class="ins-sub" id="insightsSub"></span>
+          <span class="ins-bar" id="insightsBar" hidden><span></span></span>
         </span>
         <svg class="ico ins-chev" aria-hidden="true"><use href="#i-chev-r"/></svg>
       </button>
       </div>
       <article class="card">
         <div class="card-head">
-          <h3>Wallets</h3>
+          <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-wallet"/></svg>Wallets</h3>
           <span class="card-head-value" id="finWalletTotal"></span>
         </div>
         <p class="muted small wallet-note"><span class="hide-mobile">All-time balance per payment method. Transfers move money between wallets; fees count as spending.</span><span class="only-mobile">Transfers move money; fees count as spending.</span></p>
         <div id="finWalletBalances" class="wallets"></div>
-        <p id="finWalletEmpty" class="empty">No wallet activity yet. Set what each wallet holds now to start.</p>
-        <button type="button" class="btn btn-secondary btn-sm budget-edit" id="walletEdit">Set balances</button>
+        <p id="finWalletEmpty" class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-wallet"/></svg>No wallet activity yet. Set what each wallet holds now to start.</p>
+        <button type="button" class="btn btn-secondary btn-sm budget-edit" id="walletEdit"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> Set balances</button>
       </article>
+    </div>
+    <article class="card" id="recurCard" hidden>
+      <div class="card-head">
+        <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-repeat"/></svg>Repeats monthly</h3>
+        <span class="muted-sm">Turn on in a transaction</span>
+      </div>
+      <ul id="recurList" class="due-list"></ul>
+    </article>
+    </div>
+    <div class="fin-main">
+    <article class="card">
+      <div class="card-head">
+        <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-list"/></svg>Transactions</h3>
+        <span class="muted-sm">Tap to edit</span>
+      </div>
+      <ul id="financeList" class="tx-groups"></ul>
+      <p id="financeEmpty" class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-list"/></svg><span id="financeEmptyText">No transactions for this period.</span></p>
+    </article>
+    </div>
     </div>
     <dialog id="financeDialog" aria-labelledby="financeFormTitle">
       <div class="dialog-head">
         <h3 id="financeFormTitle">Add transaction</h3>
         <button type="button" id="financeClose" class="btn btn-ghost btn-icon" aria-label="Close dialog"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
-      <form id="financeForm" class="form-grid cols-2 finance-form">
+      <form id="financeForm" class="form-grid cols-2 finance-form" novalidate>
         <div class="field form-span">
           <span class="label visually-hidden" id="finTypeLabel">Type</span>
           <div class="seg seg-full type-seg" role="radiogroup" aria-labelledby="finTypeLabel">
-            <button type="button" class="seg-btn" data-fintype="expense" role="radio">Expense</button>
-            <button type="button" class="seg-btn" data-fintype="income" role="radio">Income</button>
-            <button type="button" class="seg-btn" data-fintype="transfer" role="radio">Transfer</button>
+            <button type="button" class="seg-btn" data-fintype="expense" role="radio"><svg class="ico" aria-hidden="true"><use href="#i-out"/></svg> Expense</button>
+            <button type="button" class="seg-btn" data-fintype="income" role="radio"><svg class="ico" aria-hidden="true"><use href="#i-in"/></svg> Income</button>
+            <button type="button" class="seg-btn" data-fintype="transfer" role="radio"><svg class="ico" aria-hidden="true"><use href="#i-swap"/></svg> Transfer</button>
           </div>
           <select id="finType" class="visually-hidden" tabindex="-1" aria-hidden="true">
             <option value="expense">Expense</option>
@@ -157,7 +249,7 @@
           </select>
         </div>
         <div class="field form-span amount-field">
-          <label for="finAmount">Amount</label>
+          <label for="finAmount">Amount <span class="field-err" id="finAmountErr" role="alert"></span></label>
           <div class="amount-wrap">
             <span class="amount-prefix" aria-hidden="true">₱</span>
             <input id="finAmount" type="text" required inputmode="decimal" autocomplete="off" placeholder="0.00" class="amount-input">
@@ -198,13 +290,13 @@
               </select>
             </div>
             <div class="field form-span cat-panel" id="finFromPanel" hidden>
-              <div class="cat-grid" id="finFromGrid" role="listbox" aria-labelledby="finFromLabel"></div>
+              <div class="cat-grid" id="finFromGrid" role="group" aria-labelledby="finFromLabel"></div>
             </div>
             <div class="field form-span cat-panel" id="finToPanel" hidden>
-              <div class="cat-grid" id="finToGrid" role="listbox" aria-labelledby="finToLabel"></div>
+              <div class="cat-grid" id="finToGrid" role="group" aria-labelledby="finToLabel"></div>
             </div>
             <div class="field form-span">
-              <label for="finFee">Transfer fee (₱) <span class="muted-sm">(optional)</span></label>
+              <label for="finFee">Transfer fee (₱) <span class="muted-sm">(optional)</span> <span class="field-err" id="finFeeErr" role="alert"></span></label>
               <input id="finFee" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00">
             </div>
           </div>
@@ -235,15 +327,15 @@
           </select>
         </div>
         <div class="field form-span cat-panel" id="finCatPanel" hidden>
-          <div class="cat-grid" id="finCatGrid" role="listbox" aria-labelledby="finCatLabel"></div>
+          <div class="cat-grid" id="finCatGrid" role="group" aria-labelledby="finCatLabel"></div>
           <div class="cat-custom" id="finCatCustom" hidden>
             <label for="finCategory" class="visually-hidden">Custom category</label>
             <input id="finCategory" type="text" maxlength="40" autocomplete="off" placeholder="Type a category" enterkeyhint="done">
-            <button type="button" class="btn btn-sm" id="finCatCustomOk">Use</button>
+            <button type="button" class="btn btn-sm" id="finCatCustomOk"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> Use</button>
           </div>
         </div>
         <div class="field form-span cat-panel" id="finPayPanel" hidden>
-          <div class="cat-grid" id="finPayGrid" role="listbox" aria-labelledby="finPayLabel"></div>
+          <div class="cat-grid" id="finPayGrid" role="group" aria-labelledby="finPayLabel"></div>
         </div>
         <div class="field">
           <label for="finDate">Date</label>
@@ -261,7 +353,7 @@
           <button type="button" class="btn btn-danger" id="financeDelete" hidden><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg> <span>Delete</span></button>
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" id="financeCancel">Cancel</button>
-          <button type="submit" class="btn" id="financeSubmit">Add</button>
+          <button type="submit" class="btn" id="financeSubmit"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> <span id="financeSubmitText">Add</span></button>
         </div>
       </form>
     </dialog>
@@ -272,18 +364,18 @@
       </div>
       <div class="ins-sec budget-card">
         <div class="card-head">
-          <h4 id="budgetHead">Budgets <span class="muted-sm" id="budgetMonth"></span></h4>
+          <h4 id="budgetHead"><svg class="ico h-ico" aria-hidden="true"><use href="#i-target"/></svg>Budgets <span class="muted-sm" id="budgetMonth"></span></h4>
           <span class="card-head-value" id="budgetTotal"></span>
         </div>
         <ul id="budgetList" class="budgets"></ul>
-        <p id="budgetEmpty" class="empty">Set a monthly limit for categories like Groceries or Dining Out to see how much is left.</p>
-        <button type="button" class="btn btn-secondary btn-sm budget-edit" id="budgetEdit">Set budgets</button>
+        <p id="budgetEmpty" class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-target"/></svg>Set a monthly limit for categories like Groceries or Dining Out to see how much is left.</p>
+        <button type="button" class="btn btn-secondary btn-sm budget-edit" id="budgetEdit"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> <span id="budgetEditText">Set budgets</span></button>
       </div>
       <div class="ins-sec">
         <div class="card-head">
-          <h4 id="spendHead">Spending by category <span class="muted-sm" id="spendMonth"></span></h4>
+          <h4 id="spendHead"><svg class="ico h-ico" aria-hidden="true"><use href="#i-chart"/></svg>Spending by category <span class="muted-sm" id="spendMonth"></span></h4>
         </div>
-        <div id="chartSpendCat" role="img" aria-label="Bar chart of spending by category"></div>
+        <div id="chartSpendCat" role="group" aria-labelledby="spendHead"></div>
       </div>
     </dialog>
     <dialog id="budgetDialog" aria-labelledby="budgetTitle">
@@ -297,7 +389,7 @@
         <div class="row dialog-actions">
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" id="budgetCancel">Cancel</button>
-          <button type="submit" class="btn" id="budgetSave">Save</button>
+          <button type="submit" class="btn" id="budgetSave"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> Save</button>
         </div>
       </form>
     </dialog>
@@ -312,42 +404,27 @@
         <div class="row dialog-actions">
           <span class="spacer"></span>
           <button type="button" class="btn btn-ghost" id="walletCancel">Cancel</button>
-          <button type="submit" class="btn" id="walletSave">Save</button>
+          <button type="submit" class="btn" id="walletSave"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> Save</button>
         </div>
       </form>
     </dialog>
-    <article class="card" id="recurCard" hidden>
-      <div class="card-head">
-        <h3>Repeats monthly</h3>
-        <span class="muted-sm">Turn on in a transaction</span>
-      </div>
-      <ul id="recurList" class="due-list"></ul>
-    </article>
-    <article class="card">
-      <div class="card-head">
-        <h3>Transactions</h3>
-        <span class="muted-sm">Tap to edit</span>
-      </div>
-      <ul id="financeList" class="tx-groups"></ul>
-      <p id="financeEmpty" class="empty">No transactions for this period.</p>
-    </article>
     <article class="card install-card" id="installCard" hidden>
-      <h3>Install the app</h3>
+      <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-phone"/></svg>Install the app</h3>
       <p class="muted small" id="installText">Add this tracker to your home screen for quick, fullscreen, offline access.</p>
       <div class="row wrap">
-        <button id="installBtnCard" type="button" class="btn">Install</button>
+        <button id="installBtnCard" type="button" class="btn"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg> Install</button>
         <button id="installDismiss" type="button" class="btn btn-ghost">Not now</button>
       </div>
       <p class="meta" id="installIosHint" hidden>On iPhone / iPad: tap <strong>Share</strong> (⎙) → <strong>Add to Home Screen</strong>. No download needed.</p>
     </article>
     <article class="card">
-      <h3>Your data</h3>
+      <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-database"/></svg>Your data</h3>
       <p class="muted small">Everything is stored only in this browser (<code>localStorage</code>). Nothing leaves your device. Back up regularly with Export.</p>
       <div class="row wrap data-actions">
         <button id="exportBtn" type="button" class="btn"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg> Download backup</button>
         <label class="btn btn-secondary file-label" for="importFile"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg> Import JSON…</label>
         <input id="importFile" type="file" accept="application/json,.json" class="visually-hidden">
-        <button id="resetBtn" type="button" class="btn btn-danger">Reset all data</button>
+        <button id="resetBtn" type="button" class="btn btn-danger"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg> Reset all data</button>
       </div>
       <div id="importBox" class="import-box" hidden>
         <p><strong>Import found valid data.</strong> <span id="importSummary"></span></p>
@@ -363,6 +440,7 @@
 
   <footer class="footer">
     <p class="muted">Stored only on this device · Works offline · <span id="storageInfo"></span></p>
+    <p><button type="button" class="link-btn" id="checkUpdate" hidden><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg> Check for updates</button> <span class="muted" id="appVersion"></span></p>
   </footer>
 </main>
 
