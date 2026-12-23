@@ -318,6 +318,9 @@ input[aria-invalid="true"]:focus { border-color: var(--neg); box-shadow: 0 0 0 4
 @media (hover: hover) { .btn-icon:hover { background: var(--bg-soft); color: var(--text); filter: none; } }
 .file-label { cursor: pointer; }
 .import-box { border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); padding: .85rem; margin-top: .85rem; background: var(--card-2); }
+.import-skipped { color: var(--warn); font-size: .875rem; }
+.import-skipped ul { margin: .25rem 0 .5rem; padding-left: 1.2rem; overflow-wrap: anywhere; }
+.wallet-later { margin: .6rem 0 0; }
 .data-actions { margin-top: .6rem; }
 
 /* ---------- lists ---------- */

@@ -147,6 +147,17 @@
         <button id="updateLater" type="button" class="btn btn-ghost btn-sm">Later</button>
       </div>
     </div>
+    <div id="damagedNudge" class="card backup-nudge" role="region" aria-labelledby="damagedTitle" hidden>
+      <span class="bn-ico" aria-hidden="true"><svg class="ico"><use href="#i-alert"/></svg></span>
+      <div class="bn-text">
+        <strong id="damagedTitle">Some saved data could not be read</strong>
+        <span class="muted-sm" id="damagedText"></span>
+      </div>
+      <div class="bn-actions">
+        <button id="damagedSave" type="button" class="btn btn-sm"><svg class="ico" aria-hidden="true"><use href="#i-download"/></svg> Download</button>
+        <button id="damagedRemove" type="button" class="btn btn-ghost btn-sm">Remove</button>
+      </div>
+    </div>
     <div id="backupNudge" class="card backup-nudge" role="region" aria-labelledby="backupNudgeTitle" hidden>
       <span class="bn-ico" aria-hidden="true"><svg class="ico"><use href="#i-save"/></svg></span>
       <div class="bn-text">
@@ -206,6 +217,7 @@
         </div>
         <p class="muted small wallet-note"><span class="hide-mobile">All-time balance per payment method. Transfers move money between wallets; fees count as spending.</span><span class="only-mobile">Transfers move money; fees count as spending.</span></p>
         <div id="finWalletBalances" class="wallets"></div>
+        <p id="finWalletLater" class="muted small wallet-later" hidden></p>
         <p id="finWalletEmpty" class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-wallet"/></svg>No wallet activity yet. Set what each wallet holds now to start.</p>
         <button type="button" class="btn btn-secondary btn-sm budget-edit" id="walletEdit"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> Set balances</button>
       </article>
@@ -428,6 +440,10 @@
       </div>
       <div id="importBox" class="import-box" hidden>
         <p><strong>Import found valid data.</strong> <span id="importSummary"></span></p>
+        <div id="importSkipped" class="import-skipped" hidden>
+          <p id="importSkippedTitle"></p>
+          <ul id="importSkippedList"></ul>
+        </div>
         <p>How do you want to proceed?</p>
         <div class="row wrap">
           <button id="importReplace" type="button" class="btn btn-danger">Replace existing</button>

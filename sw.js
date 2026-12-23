@@ -15,7 +15,7 @@
 'use strict';
 
 // Bump this on every deploy that changes cached files.
-var VERSION = 'v19';
+var VERSION = 'v20';
 var PREFIX = 'personal-tracker-';
 var CACHE = PREFIX + VERSION;
 

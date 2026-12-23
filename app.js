@@ -38,17 +38,12 @@ function addDaysStr(dateStr, n) {
   return fmtDate(d);
 }
 function monthKey(dateStr) { return String(dateStr || '').slice(0, 7); } // YYYY-MM
-// Normalize to YYYY-MM-DD (pads 2026-9-5 -> 2026-09-05, strips time). Falls back to today.
-function normDateStr(s, fallback) {
-  var raw = String(s || '').trim().slice(0, 10);
-  var m = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (!m) return fallback || todayStr();
-  var y = m[1], mo = String(+m[2]).padStart(2, '0'), d = String(+m[3]).padStart(2, '0');
-  var dt = parseD(y + '-' + mo + '-' + d);
-  if (!dt) return fallback || todayStr();
-  // Reject rollover dates like 2026-02-30 (JS rolls into March).
-  if (dt.getFullYear() !== +y || (dt.getMonth() + 1) !== +mo || dt.getDate() !== +d) return fallback || todayStr();
-  return y + '-' + mo + '-' + d;
+// Normalize to YYYY-MM-DD (pads 2026-9-5 -> 2026-09-05, strips time). '' when it is not a real date.
+function cleanDate(s) {
+  var m = String(s || '').trim().slice(0, 10).match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return '';
+  var out = m[1] + '-' + String(+m[2]).padStart(2, '0') + '-' + String(+m[3]).padStart(2, '0');
+  return fmtDate(parseD(out)) === out ? out : ''; // rejects 2026-02-30, which JS rolls into March
 }
 function monthLabel(ym) { // '2026-10' -> 'Oct 2026'
   var p = String(ym || '').split('-');
@@ -134,7 +129,7 @@ function save() {
     localStorage.setItem(STORE_KEY, text);
     storedBytes = text.length;
   } catch (e) {
-    showMsg('Could not save (storage full or blocked). ' + (e && e.message ? e.message : ''), true);
+    showMsg('Not saved: storage is full or blocked. ' + (e && e.message ? e.message : ''), true);
     return false;
   }
   storeRev = uid();
@@ -156,6 +151,26 @@ function keepStorage() {
     }
   } catch (e) {}
 }
+// Untouched copies of saved data that could not be read in full, kept until the user removes them.
+var DAMAGED_KEY = STORE_KEY + '-corrupt-backup';
+var damagedUnsaved = ''; // the same, when there was no room to store a second copy
+function damagedKeys() {
+  var out = [];
+  try {
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k.indexOf(DAMAGED_KEY) === 0) out.push(k);
+    }
+  } catch (e) {}
+  return out.sort();
+}
+function keepDamaged(raw) {
+  try {
+    var keys = damagedKeys();
+    if (keys.some(function (k) { return localStorage.getItem(k) === raw; })) return;
+    localStorage.setItem(keys.length ? DAMAGED_KEY + '-' + Date.now() : DAMAGED_KEY, raw); // never over an earlier copy
+  } catch (e) { damagedUnsaved = raw; }
+}
 function load() {
   var raw = null;
   storeRev = readRev();
@@ -163,52 +178,72 @@ function load() {
   catch (e) { raw = null; }
   if (!raw) { state = defaultState(); storedBytes = 0; return; }
   storedBytes = raw.length;
+  var skipped = [];
   try {
     var parsed = JSON.parse(raw);
-    state = migrate(parsed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a saved state');
+    state = migrate(parsed, skipped);
   } catch (e) {
-    // Corrupted data: keep a backup key, start fresh, warn user.
-    try { localStorage.setItem(STORE_KEY + '-corrupt-backup', raw); } catch (_) {}
     state = defaultState();
-    setTimeout(function () {
-      showMsg('Saved data was corrupted, so we started fresh. A backup was kept in this browser.', true);
-    }, 0);
+    skipped.push('everything');
   }
+  // The next save drops whatever could not be read, so put the original aside first.
+  // renderDamaged() shows it to the user.
+  if (skipped.length) keepDamaged(raw);
 }
-// Migrate / sanitize unknown data into the current schema.
-function migrate(s) {
+// Migrate / sanitize unknown data into the current schema. A bad record never takes the others
+// down with it: it is left out, and described in `skipped` (if given) so the user can be told.
+function migrate(s, skipped) {
   var d = defaultState();
+  skipped = skipped || [];
   if (!s || typeof s !== 'object') return d;
-  function arr(v) { return Array.isArray(v) ? v : []; }
-  d.finance = arr(s.finance).map(function (f) {
-    // note (old field name) folds into description so old backups keep their text
+  function num(v) { v = Math.abs(Number(v)); return isFinite(v) ? v : 0; }
+  // clean(row) returns the tidy row, a text saying why it is unusable, or null to drop it quietly.
+  function rows(key, what, clean) {
+    var out = [];
+    if (s[key] == null) return out;
+    if (!Array.isArray(s[key])) { skipped.push(what + ' list: not readable'); return out; }
+    s[key].forEach(function (row, i) {
+      var r = 'not readable';
+      try { if (row && typeof row === 'object') r = clean(row); } catch (e) {}
+      if (typeof r === 'string') skipped.push(what + ' ' + (i + 1) + ': ' + r);
+      else if (r) out.push(r);
+    });
+    return out;
+  }
+  d.finance = rows('finance', 'Transaction', function (f) {
     var t = (f.type === 'income' || f.type === 'transfer') ? f.type : 'expense';
-    return { id: String(f.id || uid()), type: t, amount: Math.abs(Number(f.amount) || 0), category: String(f.category || (t === 'transfer' ? 'Transfer' : 'Other')).slice(0, 40), description: String(f.description || f.note || '').slice(0, 140), payMethod: String(f.payMethod || '').slice(0, 30), fee: Math.abs(Number(f.fee) || 0), fromWallet: String(f.fromWallet || f.payMethod || '').slice(0, 30), toWallet: String(f.toWallet || '').slice(0, 30), date: normDateStr(f.date), recurId: String(f.recurId || '') };
-  }).filter(function (f) { return f.amount > 0 && !!parseD(f.date); });
-  var seenOpen = {};
-  d.openings = arr(s.openings).map(function (o) {
-    return { wallet: String((o && o.wallet) || '').trim().slice(0, 30), amount: Math.round((Number(o && o.amount) || 0) * 100) / 100 };
-  }).filter(function (o) {
-    if (!o.wallet || !o.amount || seenOpen[o.wallet]) return false;
-    seenOpen[o.wallet] = true; return true;
+    var amount = num(f.amount), date = cleanDate(f.date);
+    var name = String(f.description || f.note || f.category || t).slice(0, 40);
+    if (!amount) return name + ', no valid amount';
+    if (!date) return name + ' ' + money(amount) + ', ' + (f.date ? 'no such date: ' + String(f.date).slice(0, 20) : 'no date');
+    // note (old field name) folds into description so old backups keep their text
+    return { id: String(f.id || uid()), type: t, amount: amount, category: String(f.category || (t === 'transfer' ? 'Transfer' : 'Other')).slice(0, 40), description: String(f.description || f.note || '').slice(0, 140), payMethod: String(f.payMethod || '').slice(0, 30), fee: num(f.fee), fromWallet: String(f.fromWallet || f.payMethod || '').slice(0, 30), toWallet: String(f.toWallet || '').slice(0, 30), date: date, recurId: String(f.recurId || '') };
   });
-  d.recurring = arr(s.recurring).map(function (r) {
-    r = r || {};
+  var seenOpen = {};
+  d.openings = rows('openings', 'Wallet balance', function (o) {
+    var w = String(o.wallet || '').trim().slice(0, 30), amount = Math.round((Number(o.amount) || 0) * 100) / 100;
+    if (!w || !amount || !isFinite(amount) || seenOpen[w]) return null;
+    seenOpen[w] = true;
+    return { wallet: w, amount: amount };
+  });
+  d.recurring = rows('recurring', 'Repeating payment', function (r) {
     var t = (r.type === 'income' || r.type === 'transfer') ? r.type : 'expense';
-    return { id: String(r.id || uid()), type: t, amount: Math.round(Math.abs(Number(r.amount) || 0) * 100) / 100,
+    var amount = Math.round(num(r.amount) * 100) / 100;
+    if (!amount) return String(r.description || r.category || t).slice(0, 40) + ', no valid amount';
+    return { id: String(r.id || uid()), type: t, amount: amount,
       category: String(r.category || (t === 'transfer' ? 'Transfer' : 'Other')).slice(0, 40), payMethod: String(r.payMethod || '').slice(0, 30),
-      fromWallet: String(r.fromWallet || '').slice(0, 30), toWallet: String(r.toWallet || '').slice(0, 30), fee: Math.abs(Number(r.fee) || 0),
+      fromWallet: String(r.fromWallet || '').slice(0, 30), toWallet: String(r.toWallet || '').slice(0, 30), fee: num(r.fee),
       description: String(r.description || '').slice(0, 140), day: Math.min(31, Math.max(1, Math.round(Number(r.day) || 1))),
       lastAdded: /^\d{4}-\d{2}$/.test(r.lastAdded || '') ? r.lastAdded : monthKey(todayStr()) };
-  }).filter(function (r) { return r.amount > 0; });
+  });
   d.legacy = pickLegacy(s);
   var seenBud = {};
-  d.budgets = arr(s.budgets).map(function (b) {
-    return { category: String((b && b.category) || '').trim().slice(0, 40), amount: Math.round(Math.abs(Number(b && b.amount) || 0) * 100) / 100 };
-  }).filter(function (b) {
-    var k = b.category.toLowerCase();
-    if (!b.category || !(b.amount > 0) || seenBud[k]) return false;
-    seenBud[k] = true; return true;
+  d.budgets = rows('budgets', 'Budget', function (b) {
+    var cat = String(b.category || '').trim().slice(0, 40), amount = Math.round(num(b.amount) * 100) / 100, k = cat.toLowerCase();
+    if (!cat || !amount || seenBud[k]) return null;
+    seenBud[k] = true;
+    return { category: cat, amount: amount };
   });
   if (s.settings && typeof s.settings.theme === 'string') d.settings.theme = s.settings.theme;
   d.version = SCHEMA_VERSION;
@@ -240,7 +275,7 @@ function showMsg(text, isErr, withUndo, extraClass) {
   var host = topDialog() || document.body;
   if (el.parentNode !== host) host.appendChild(el);
   var warn = extraClass === 'is-warn';
-  el.innerHTML = '<svg class="ico toast-ico" aria-hidden="true"><use href="#' + (isErr || warn ? 'i-alert' : withUndo ? 'i-trash' : 'i-check') + '"/></svg>' +
+  el.innerHTML = '<svg class="ico toast-ico" aria-hidden="true"><use href="#' + (isErr || warn ? 'i-alert' : withUndo && extraClass !== 'is-done' ? 'i-trash' : 'i-check') + '"/></svg>' +
     '<span class="toast-text"></span>' + (withUndo ? '<button type="button" class="toast-undo" id="toastUndo">Undo</button>' : '');
   el.querySelector('.toast-text').textContent = text;
   el.classList.toggle('is-error', !!isErr);
@@ -248,7 +283,7 @@ function showMsg(text, isErr, withUndo, extraClass) {
   el.classList.toggle('is-warn', warn);
   el.hidden = false;
   placeToast();
-  if (withUndo) $('#toastUndo').addEventListener('click', undoDelete);
+  if (withUndo) $('#toastUndo').addEventListener('click', undoLast);
   clearTimeout(dataMsgTimer);
   dataMsgTimer = setTimeout(function () {
     el.hidden = true;
@@ -264,30 +299,36 @@ function placeToast() {
   el.style.bottom = covered > 80 ? Math.round(covered + 12) + 'px' : '';
 }
 if (window.visualViewport) window.visualViewport.addEventListener('resize', placeToast);
-/* ---------- delete with undo (instead of "Are you sure?" popups) ---------- */
+/* ---------- changing data: stored or taken back, with an optional Undo ---------- */
 var undoSnap = null;
-var SNAP_KEYS = ['finance', 'budgets', 'openings', 'recurring'];
-function snapFinance() { var o = {}; SNAP_KEYS.forEach(function (k) { o[k] = state[k]; }); return JSON.stringify(o); }
-function restoreFinance(snap) {
+var SNAP_KEYS = ['finance', 'budgets', 'openings', 'recurring', 'legacy']; // everything but settings
+function snapData() { var o = {}; SNAP_KEYS.forEach(function (k) { o[k] = state[k]; }); return JSON.stringify(o); }
+function restoreData(snap) {
   var m = migrate(JSON.parse(snap));
   SNAP_KEYS.forEach(function (k) { state[k] = m[k]; });
 }
-function deleteWithUndo(msg, mutate) {
-  var snap = snapFinance();
+// Make a change and store it. If it cannot be stored it is taken back, so the screen never shows
+// something that would be gone on the next launch; save() has then already shown the error, and
+// the caller must not report success. Returns the data as it was before (for Undo), or null.
+function commit(mutate) {
+  var snap = snapData(), ok;
   mutate();
-  if (!save()) { // keep screen and storage in sync; save() already showed the error
-    restoreFinance(snap); renderAll(); return;
-  }
+  ok = save();
+  if (!ok) restoreData(snap);
   renderAll();
-  undoSnap = snap; // armed after save(), which clears it
-  showMsg(msg, false, true);
+  return ok ? snap : null;
 }
-function undoDelete() {
-  if (!undoSnap) return;
+// Offers Undo instead of asking "Are you sure?" first.
+function commitWithUndo(msg, mutate, extraClass) {
+  var snap = commit(mutate);
+  if (!snap) return false;
+  undoSnap = snap; // armed after save(), which clears it
+  showMsg(msg, false, true, extraClass);
+  return true;
+}
+function undoLast() {
   var snap = undoSnap;
-  try { restoreFinance(snap); } catch (e) { return; }
-  save(); renderAll();
-  showMsg('Restored.');
+  if (snap && commit(function () { restoreData(snap); })) showMsg('Restored.');
 }
 function updateStorageInfo() {
   try {
@@ -422,10 +463,20 @@ function financeTotals(list) {
   });
   return { income: cents(inc), expense: cents(exp), balance: cents(inc - exp) };
 }
-// Net balance per wallet, derived from every transaction (all time).
+// Balance per wallet as of today; transactions dated later count once their day comes.
 var PAY_METHODS = ['Cash', 'GCash', 'Maya', 'Debit Card', 'Credit Card', 'Bank Transfer', 'Other'];
+// The presets plus any other wallet found in the data (e.g. from an imported backup).
+function walletNames() {
+  var extra = [];
+  function add(w) { if (w && PAY_METHODS.indexOf(w) < 0 && extra.indexOf(w) < 0) extra.push(w); }
+  state.openings.forEach(function (o) { add(o.wallet); });
+  state.finance.concat(state.recurring).forEach(function (f) {
+    if (f.type === 'transfer') { add(f.fromWallet); add(f.toWallet); } else add(f.payMethod);
+  });
+  return PAY_METHODS.slice(0, -1).concat(extra.sort(), 'Other');
+}
 function walletBalances() {
-  var bal = {}, active = {};
+  var bal = {}, active = {}, today = todayStr();
   function add(w, v) {
     w = w || 'Other';
     if (!(w in bal)) bal[w] = 0;
@@ -433,6 +484,7 @@ function walletBalances() {
   }
   state.openings.forEach(function (o) { add(o.wallet, o.amount); });
   state.finance.forEach(function (f) {
+    if (f.date > today) return;
     if (f.type === 'income') add(f.payMethod, f.amount);
     else if (f.type === 'transfer') {
       add(f.fromWallet, -(f.amount + (f.fee || 0)));
@@ -442,8 +494,7 @@ function walletBalances() {
   });
   // Cash, GCash, Maya always show; other methods appear once used.
   var PINNED = ['Cash', 'GCash', 'Maya'];
-  var extra = Object.keys(active).filter(function (w) { return PAY_METHODS.indexOf(w) < 0; }).sort(); // e.g. from imported backups
-  return PAY_METHODS.filter(function (w) { return active[w] || PINNED.indexOf(w) >= 0; }).concat(extra)
+  return walletNames().filter(function (w) { return active[w] || PINNED.indexOf(w) >= 0; })
     .map(function (w) { return { wallet: w, balance: cents(bal[w] || 0) }; });
 }
 // Running balance as of the end of month ym: earlier months carry into it.
@@ -458,10 +509,11 @@ function balanceThrough(ym) {
   var open = openingTotal();
   return { balance: cents(open + upTo), carried: cents(open + before) };
 }
-// What the logged transactions alone say a wallet holds (no starting balance).
+// What the logged transactions alone say a wallet holds today (no starting balance).
 function txBalance(wallet) {
-  var b = 0;
+  var b = 0, today = todayStr();
   state.finance.forEach(function (f) {
+    if (f.date > today) return;
     if (f.type === 'transfer') {
       if ((f.fromWallet || 'Other') === wallet) b -= f.amount + (f.fee || 0);
       if ((f.toWallet || 'Other') === wallet) b += f.amount;
@@ -475,8 +527,7 @@ function parseSigned(str) { // "-1,234.50" -> -1234.5
   return isNaN(v) ? NaN : (neg ? -v : v);
 }
 function openWalletDialog() {
-  var wallets = PAY_METHODS.slice();
-  walletBalances().forEach(function (r) { if (wallets.indexOf(r.wallet) < 0) wallets.push(r.wallet); });
+  var wallets = walletNames();
   var have = walletBalances().reduce(function (m, r) { m[r.wallet] = r.balance; return m; }, {});
   $('#walletFields').innerHTML = wallets.map(function (w, i) {
     var v = have[w] || 0;
@@ -511,8 +562,8 @@ function initWalletBalances() {
       if (diff) out.push({ wallet: w, amount: diff });
     });
     if (bad) { showMsg('Enter an amount like 3,000 or -1,500.', true); bad.focus(); return; }
-    state.openings = out;
-    save(); closeWalletDialog(); renderAll();
+    if (!commit(function () { state.openings = out; })) return;
+    closeWalletDialog();
     showMsg('Wallet balances updated.');
   });
 }
@@ -702,8 +753,8 @@ function initBudgets() {
       if (v > 0) out.push({ category: inp.getAttribute('data-cat'), amount: Math.round(v * 100) / 100 });
     });
     if (bad) { showMsg('Enter an amount like 5,000 or leave it blank.', true); bad.focus(); return; }
-    state.budgets = out;
-    save(); closeBudgetDialog(); renderAll();
+    if (!commit(function () { state.budgets = out; })) return;
+    closeBudgetDialog();
     showMsg(out.length ? 'Budgets saved.' : 'Budgets cleared.');
   });
 }
@@ -763,6 +814,13 @@ function toggleFinanceType() {
    Used for Mode of payment, and From / To on transfers. Each hidden <select>
    stays the value store, so saving and editing read/write it as before. */
 var WALLET_PICKERS = ['finPay', 'finFrom', 'finTo'];
+// The hidden <select> lists only the preset wallets. Any other one has to be added before it can
+// be chosen; otherwise the value comes back blank and the transaction moves to "Other".
+function setWallet(id, w) {
+  var sel = $('#' + id);
+  if (!Array.prototype.some.call(sel.options, function (o) { return o.value === w; })) sel.add(new Option(w, w));
+  sel.value = w;
+}
 function updateWalletBtn(id) {
   var w = $('#' + id).value || 'Cash';
   $('#' + id + 'BtnText').innerHTML = walletChip(w, 'sm') + '<span class="pk-name">' + esc(w) + '</span>';
@@ -770,7 +828,7 @@ function updateWalletBtn(id) {
 function updatePayBtn() { WALLET_PICKERS.forEach(updateWalletBtn); }
 function renderWalletPicker(id) {
   var cur = $('#' + id).value;
-  $('#' + id + 'Grid').innerHTML = PAY_METHODS.map(function (w) {
+  $('#' + id + 'Grid').innerHTML = walletNames().map(function (w) {
     return '<button type="button" class="cat-chip pay-chip" aria-pressed="' + (w === cur) + '" data-wallet="' + esc(w) + '">' +
       walletChip(w, 'sm') + '<span class="cat-name">' + esc(w) + '</span></button>';
   }).join('');
@@ -799,8 +857,8 @@ function initPayPicker() {
       var v = chip.getAttribute('data-wallet');
       // Transfers: picking the wallet already on the other side swaps them.
       var other = id === 'finFrom' ? 'finTo' : id === 'finTo' ? 'finFrom' : null;
-      if (other && $('#' + other).value === v) $('#' + other).value = $('#' + id).value;
-      $('#' + id).value = v;
+      if (other && $('#' + other).value === v) setWallet(other, $('#' + id).value);
+      setWallet(id, v);
       updatePayBtn();
       openWalletPanel(id, false);
       try { $('#' + id + 'Btn').focus({ preventScroll: true }); } catch (err) {}
@@ -1019,7 +1077,7 @@ function initFinance() {
     var id = editingFinanceId;
     if (!id) return;
     closeFinanceDialog();
-    deleteWithUndo('Transaction deleted.', function () {
+    commitWithUndo('Transaction deleted.', function () {
       state.finance = state.finance.filter(function (x) { return x.id !== id; });
     });
   });
@@ -1074,8 +1132,8 @@ function initFinance() {
   $('#financeForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var kind = $('#finType').value;
-    var dateVal = normDateStr($('#finDate').value || todayStr());
-    if (!parseD(dateVal)) { showMsg('Please enter a valid date.', true); return; }
+    var dateVal = cleanDate($('#finDate').value), repeats = '';
+    if (!dateVal) { showMsg('Pick a valid date.', true); $('#finDate').focus(); return; }
     if (kind === 'transfer') {
       var tAmount = parseAmount($('#finAmount').value);
       var feeRaw = $('#finFee').value.trim();
@@ -1095,10 +1153,9 @@ function initFinance() {
         description: $('#finDesc').value.trim(),
         date: dateVal
       };
-      upsertTx(tobj);
+      if (!commit(function () { repeats = upsertTx(tobj); })) return; // not stored: keep what was typed
       closeFinanceDialog();
-      save(); renderAll();
-      showMsg('Transfer saved' + (tobj.recurId ? ', repeats monthly.' : '.'));
+      showMsg('Transfer saved' + repeats);
       return;
     }
     var amount = parseAmount($('#finAmount').value);
@@ -1115,10 +1172,9 @@ function initFinance() {
       payMethod: $('#finPay').value,
       fee: 0, fromWallet: '', toWallet: ''
     };
-    upsertTx(obj);
+    if (!commit(function () { repeats = upsertTx(obj); })) return;
     closeFinanceDialog();
-    save(); renderAll();
-    savedMsg(obj, (isIncome ? 'Income' : 'Expense') + ' of ' + money(obj.amount) + ' saved' + (obj.recurId ? ', repeats monthly.' : '.'));
+    savedMsg(obj, (isIncome ? 'Income' : 'Expense') + ' of ' + money(obj.amount) + ' saved' + repeats);
   });
   $('#financeList').addEventListener('click', function (e) {
     if (dataFrom(e, 'data-tx-more')) { txLimit += TX_PAGE; renderFinance(); return; }
@@ -1131,9 +1187,8 @@ function initFinance() {
       $('#finAmount').value = formatAmount(f.amount);
       $('#finCategory').value = f.category; $('#finDate').value = f.date;
       $('#finDesc').value = f.description || '';
-      $('#finPay').value = f.payMethod || 'Cash';
-      $('#finFrom').value = f.fromWallet || f.payMethod || 'Maya';
-      $('#finTo').value = f.toWallet || 'GCash';
+      if (f.type === 'transfer') { setWallet('finFrom', f.fromWallet || 'Other'); setWallet('finTo', f.toWallet || 'Other'); }
+      else setWallet('finPay', f.payMethod || 'Other'); // no wallet is counted as "Other" in Wallets
       $('#finFee').value = formatAmount(Number(f.fee) || 0);
       $('#finRepeat').checked = !!recurById(f.recurId);
       toggleFinanceType();
@@ -1148,20 +1203,27 @@ function initFinance() {
 /* ---------- recurring (monthly) transactions ---------- */
 function recurById(id) { return id ? state.recurring.find(function (r) { return r.id === id; }) || null : null; }
 // Save a transaction and keep its monthly template in sync with the "Repeat every month" switch.
+// Only the latest payment shapes the coming ones: correcting an old one leaves them alone.
+// Returns the end of the "saved" message.
 function upsertTx(obj) {
   var prev = editingFinanceId ? state.finance.find(function (x) { return x.id === editingFinanceId; }) : null;
-  var tpl = recurById(prev && prev.recurId);
+  var tpl = recurById(prev && prev.recurId), end = '.';
   if ($('#finRepeat').checked) {
+    var older = tpl && state.finance.some(function (x) { return x.recurId === tpl.id && x.date > prev.date; });
     if (!tpl) { tpl = { id: uid(), lastAdded: monthKey(obj.date) }; state.recurring.push(tpl); }
-    ['type', 'amount', 'category', 'payMethod', 'fromWallet', 'toWallet', 'fee', 'description'].forEach(function (k) { tpl[k] = obj[k]; });
-    tpl.day = parseD(obj.date).getDate();
+    if (!older) {
+      ['type', 'amount', 'category', 'payMethod', 'fromWallet', 'toWallet', 'fee', 'description'].forEach(function (k) { tpl[k] = obj[k]; });
+      tpl.day = parseD(obj.date).getDate();
+    }
     if (monthKey(obj.date) > tpl.lastAdded) tpl.lastAdded = monthKey(obj.date);
     obj.recurId = tpl.id;
+    end = older ? '. Coming payments stay the same.' : ', repeats monthly.';
   } else {
     if (tpl) state.recurring = state.recurring.filter(function (r) { return r !== tpl; });
     obj.recurId = '';
   }
   if (prev) state.finance[state.finance.indexOf(prev)] = obj; else state.finance.push(obj);
+  return end;
 }
 function daysIn(ym) { return new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(); }
 function dueDate(r, ym) { return ym + '-' + String(Math.min(r.day, daysIn(ym))).padStart(2, '0'); }
@@ -1204,20 +1266,21 @@ function initRecurring() {
     var r = recurById(addId || skipId);
     if (!r) return;
     var n = nextDue(r);
-    r.lastAdded = n.ym;
-    if (skipId) { save(); renderAll(); showMsg('Skipped ' + recurTitle(r) + ' for ' + monthLabel(n.ym) + '.'); return; }
+    if (skipId) {
+      if (commit(function () { r.lastAdded = n.ym; })) showMsg('Skipped ' + recurTitle(r) + ' for ' + monthLabel(n.ym) + '.');
+      return;
+    }
     var f = { id: uid(), type: r.type, amount: r.amount, category: r.category, description: r.description, payMethod: r.payMethod,
       fee: r.type === 'transfer' ? r.fee : 0, fromWallet: r.type === 'transfer' ? r.fromWallet : '', toWallet: r.type === 'transfer' ? r.toWallet : '',
       date: n.date, recurId: r.id };
-    state.finance.push(f);
-    save(); renderAll();
+    if (!commit(function () { r.lastAdded = n.ym; state.finance.push(f); })) return;
     savedMsg(f, 'Added ' + recurTitle(r) + ' (' + money(r.amount) + ').');
   });
   $('#recurList').addEventListener('click', function (e) {
     var id = dataFrom(e, 'data-recur-stop');
     var r = recurById(id);
     if (!r) return;
-    deleteWithUndo('Stopped repeating ' + recurTitle(r) + '.', function () {
+    commitWithUndo('Stopped repeating ' + recurTitle(r) + '.', function () {
       state.recurring = state.recurring.filter(function (x) { return x.id !== id; });
     });
   });
@@ -1268,6 +1331,9 @@ function paintWallets(box, emptyEl, totalEl) {
   if (!box) return;
   var rows = walletBalances();
   var hasActivity = state.finance.length > 0 || state.openings.length > 0;
+  var today = todayStr(), later = state.finance.filter(function (f) { return f.date > today; }).length;
+  $('#finWalletLater').hidden = !later;
+  $('#finWalletLater').textContent = later === 1 ? '1 transaction dated after today is not counted yet.' : later + ' transactions dated after today are not counted yet.';
   if (emptyEl) emptyEl.style.display = hasActivity ? 'none' : '';
   box.style.display = hasActivity ? '' : 'none';
   var total = cents(rows.reduce(function (a, r) { return a + r.balance; }, 0));
@@ -1309,6 +1375,30 @@ function renderBackupNudge() {
   $('#backupNudgeTitle').textContent = last ? 'Last backup ' + daysAgoText(last) : 'No backup yet';
 }
 
+/* ---------- saved data that could not be read ---------- */
+function renderDamaged() {
+  $('#damagedNudge').hidden = !damagedUnsaved && !damagedKeys().length;
+  $('#damagedText').textContent = 'What could be read is shown here. ' + (damagedUnsaved
+    ? 'The original is too large to keep a second copy of, so download it now.'
+    : 'The original is kept on this device: download it before you remove it.');
+}
+function clearDamaged() {
+  try { damagedKeys().forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}
+  damagedUnsaved = '';
+}
+function initDamaged() {
+  $('#damagedSave').addEventListener('click', function () {
+    var texts = damagedKeys().map(function (k) { return localStorage.getItem(k); });
+    if (damagedUnsaved) texts.push(damagedUnsaved);
+    texts.forEach(function (t, i) { downloadText(t, 'personal-tracker-damaged-' + todayStr() + (i ? '-' + (i + 1) : '') + '.json'); });
+    showMsg('Original data downloaded.');
+  });
+  $('#damagedRemove').addEventListener('click', function () {
+    if (!confirm('Remove the kept original? Records that could not be read are then gone for good, unless you downloaded it.')) return;
+    clearDamaged(); renderDamaged();
+  });
+}
+
 /* ---------- export / import / reset ---------- */
 function buildExport() {
   return {
@@ -1322,8 +1412,8 @@ function buildExport() {
     })()
   };
 }
-function downloadJson(obj, filename) {
-  var text = JSON.stringify(obj, null, 2);
+function downloadJson(obj, filename) { downloadText(JSON.stringify(obj, null, 2), filename); }
+function downloadText(text, filename) {
   var blob = new Blob([text], { type: 'application/json' });
   var url = URL.createObjectURL(blob);
   var a = document.createElement('a');
@@ -1353,22 +1443,29 @@ function validateImport(obj) {
     settings: { theme: currentTheme() }
   };
   try {
-    var clean = migrate(candidate); // throws nothing, but sanitizes + drops invalid rows
-    return { ok: true, data: clean };
+    var skipped = [], clean = migrate(candidate, skipped);
+    return { ok: true, data: clean, skipped: skipped };
   } catch (e) {
     return { ok: false, error: 'Could not understand this file: ' + (e && e.message ? e.message : 'unknown error') };
   }
 }
-// Merge: keep existing ids; imported rows with colliding ids get fresh ids.
+function sameTx(a, b) {
+  var keys = ['type', 'amount', 'category', 'description', 'date'].concat(a.type === 'transfer' ? ['fromWallet', 'toWallet', 'fee'] : ['payMethod']);
+  return keys.every(function (k) { return (a[k] || '') === (b[k] || ''); });
+}
+// Merge: add what you don't have yet. The app's own ids are unique, so the same id is the same
+// transaction: it is never added twice, and if one side was edited, yours is kept.
 function mergeStates(base, incoming) {
-  var out = JSON.parse(JSON.stringify(base));
-  var ids = {};
-  out.finance.forEach(function (r) { ids[r.id] = true; });
+  var out = JSON.parse(JSON.stringify(base)), res = { state: out, added: 0, same: 0, differ: 0 };
+  var mine = {}, used = {};
+  out.finance.forEach(function (r) { mine[r.id] = r; used[r.id] = true; });
   incoming.finance.forEach(function (r) {
-    var row = JSON.parse(JSON.stringify(r));
-    if (!row.id || ids[row.id]) row.id = uid();
-    ids[row.id] = true;
-    out.finance.push(row);
+    var row = JSON.parse(JSON.stringify(r)), own = mine[row.id];
+    if (own && sameTx(own, row)) { res.same++; return; }
+    if (own && /^id-/.test(row.id)) { res.differ++; return; }
+    if (!row.id || used[row.id]) row.id = uid(); // e.g. a hand-made file numbered 1, 2, 3
+    used[row.id] = true;
+    out.finance.push(row); res.added++;
   });
   // starting balances: keep yours, take the file's for wallets you haven't set
   (incoming.openings || []).forEach(function (o) {
@@ -1387,7 +1484,12 @@ function mergeStates(base, incoming) {
     var k = b.category.toLowerCase();
     if (!out.budgets.some(function (x) { return x.category.toLowerCase() === k; })) out.budgets.push({ category: b.category, amount: b.amount });
   });
-  return out;
+  return res;
+}
+function plural(n, one) { return n + ' ' + one + (n === 1 ? '' : 's'); }
+function mergedMsg(m) {
+  return 'Merged: ' + (m.added ? plural(m.added, 'new transaction') + ' added' : 'no new transactions') +
+    (m.same ? ', ' + m.same + ' already here' : '') + (m.differ ? ', ' + m.differ + ' changed since the backup (kept yours)' : '') + '.';
 }
 var pendingImport = null;
 function initDataButtons() {
@@ -1406,12 +1508,11 @@ function initDataButtons() {
   $('#resetBtn').addEventListener('click', function () {
     var old = legacyCount(state.legacy);
     if (!confirm('Delete ALL local data: transactions, budgets, wallet balances, repeating payments' + (old ? ' and ' + old + ' old habit/health/goal/task records from the earlier version' : '') +
-      '? This cannot be undone.\n\nTip: Download a backup first.')) return;
+      (damagedUnsaved || damagedKeys().length ? ', plus the kept original of data that could not be read' : '') + '? This cannot be undone.\n\nTip: Download a backup first.')) return;
     if (!confirm('Really erase everything? Last chance!')) return;
-    state = defaultState();
-    state.settings.theme = currentTheme();
+    if (!commit(function () { state = defaultState(); state.settings.theme = currentTheme(); })) return;
     try { localStorage.removeItem(BACKUP_KEY); localStorage.removeItem(BACKUP_SNOOZE_KEY); } catch (e) {}
-    save(); renderAll();
+    clearDamaged(); renderAll();
     showMsg('All data cleared.');
   });
   $('#importFile').addEventListener('change', function (e) {
@@ -1431,9 +1532,14 @@ function initDataButtons() {
       pendingImport = res.data;
       var d = res.data;
       var old = legacyCount(d.legacy);
-      $('#importSummary').textContent = 'Found ' + d.finance.length + ' transactions and ' + d.budgets.length + ' budgets' +
+      $('#importSummary').textContent = 'Found ' + plural(d.finance.length, 'transaction') + ' and ' + plural(d.budgets.length, 'budget') +
         (old ? ', plus ' + old + ' old habit/health/goal/task records' : '') +
         ' (v' + (obj.version || '?') + ', exported ' + (obj.exportDate || 'unknown date') + ').';
+      var sk = res.skipped, MAX = 5;
+      $('#importSkipped').hidden = !sk.length;
+      $('#importSkippedTitle').textContent = plural(sk.length, 'record') + ' in the file cannot be used and will be left out:';
+      $('#importSkippedList').innerHTML = sk.slice(0, MAX).map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') +
+        (sk.length > MAX ? '<li>and ' + (sk.length - MAX) + ' more</li>' : '');
       $('#importBox').hidden = false;
       $('#importReplace').focus();
     };
@@ -1448,20 +1554,19 @@ function initDataButtons() {
     var keepOld = state.legacy && !pendingImport.legacy;
     if (!confirm('Replace all transactions and budgets with the imported file?' +
       (state.legacy && pendingImport.legacy ? '\n\nYour old habit/health/goal/task data will also be replaced by the copy in the file.' : ''))) return;
-    var oldLegacy = state.legacy;
-    state = pendingImport;
-    if (keepOld) state.legacy = oldLegacy; // the file has none: don't silently drop yours
-    state.settings.theme = currentTheme();
+    if (!commitWithUndo('Import complete: replaced existing data.', function () {
+      var oldLegacy = state.legacy;
+      state = migrate(pendingImport); // a copy, so the file is still intact if this cannot be stored
+      if (keepOld) state.legacy = oldLegacy; // the file has none: don't silently drop yours
+      state.settings.theme = currentTheme();
+    }, 'is-done')) return;
     pendingImport = null; $('#importBox').hidden = true;
-    save(); renderAll();
-    showMsg('Import complete: replaced existing data.');
   });
   $('#importMerge').addEventListener('click', function () {
     if (!pendingImport) return;
-    state = migrate(mergeStates(state, pendingImport));
+    var m = mergeStates(state, pendingImport);
+    if (!commitWithUndo(mergedMsg(m), function () { state = migrate(m.state); }, 'is-done')) return;
     pendingImport = null; $('#importBox').hidden = true;
-    save(); renderAll();
-    showMsg('Import complete: merged with existing data.');
   });
 }
 
@@ -1608,7 +1713,7 @@ function renderAll() {
   renderedDay = todayStr();
   calcCache = null;
   renderFinance(); renderWallets(); renderRecurring();
-  renderBackupNudge(); updateStorageInfo();
+  renderDamaged(); renderBackupNudge(); updateStorageInfo();
 }
 // Installed apps stay open for days: when we come back after midnight,
 // move "today" forward (default form date, current month).
@@ -1633,7 +1738,7 @@ function syncFromStorage() {
 document.addEventListener('DOMContentLoaded', function () {
   load();
   initTheme();
-  initFinance(); initBudgets(); initWalletBalances(); initRecurring(); initDataButtons();
+  initFinance(); initBudgets(); initWalletBalances(); initRecurring(); initDamaged(); initDataButtons();
   initPWA();
   renderAll();
   window.addEventListener('storage', function (e) {
