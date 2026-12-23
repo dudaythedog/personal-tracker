@@ -10,7 +10,7 @@
   --card-2: #f8f9fb;
   --text: #12151c;
   --muted: #5f6878;
-  --faint: #8a93a3;
+  --faint: #697283;
   --border: #e4e7ee;
   --border-strong: #cdd2dc;
   --accent: #4f46e5;
@@ -36,7 +36,7 @@
   :root:not([data-theme="light"]) {
     color-scheme: dark;
     --bg: #0c0e13; --bg-soft: #1b1f28; --card: #14171e; --card-2: #181c24;
-    --text: #eceef3; --muted: #9aa3b2; --faint: #6f7888;
+    --text: #eceef3; --muted: #9aa3b2; --faint: #7f8898;
     --border: #252a35; --border-strong: #353b48;
     --accent: #8b8cff; --accent-2: #b28bff; --accent-soft: #23244a; --accent-ink: #0c0e13; --on-status: #0c0e13;
     --pos: #5fd394; --neg: #ff8a8f; --warn: #fbbf24;
@@ -47,7 +47,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0c0e13; --bg-soft: #1b1f28; --card: #14171e; --card-2: #181c24;
-  --text: #eceef3; --muted: #9aa3b2; --faint: #6f7888;
+  --text: #eceef3; --muted: #9aa3b2; --faint: #7f8898;
   --border: #252a35; --border-strong: #353b48;
   --accent: #8b8cff; --accent-2: #b28bff; --accent-soft: #23244a; --accent-ink: #0c0e13; --on-status: #0c0e13;
   --pos: #5fd394; --neg: #ff8a8f; --warn: #fbbf24;
@@ -257,7 +257,6 @@ input[aria-invalid="true"]:focus { border-color: var(--neg); box-shadow: 0 0 0 4
 
 .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1 1 auto; }
-.toolbar { margin: 0 0 1rem; display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; justify-content: space-between; }
 
 /* segmented control */
 .seg {
@@ -332,6 +331,15 @@ input[aria-invalid="true"]:focus { border-color: var(--neg); box-shadow: 0 0 0 4
 .empty-ico { display: block; width: 28px; height: 28px; margin: 0 auto .45rem; color: var(--faint); stroke-width: 1.6; }
 
 /* ---------- transactions (grouped by day, tap to edit) ---------- */
+.tx-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .6rem 0 .9rem; }
+.tx-search { position: relative; flex: 1 1 14rem; min-width: 0; display: flex; gap: .5rem; }
+.tx-search > .ico { position: absolute; left: .8rem; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.tx-search input { padding-left: 2.5rem; min-height: 46px; }
+.tx-filter-btn { flex: none; width: 46px; padding: 0; color: var(--muted); }
+.tx-filter-btn.is-on { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.tx-filters { flex: 1 1 100%; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.tx-found { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0 .25rem; font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tx-found > span { margin-right: auto; }
 .tx-groups { list-style: none; margin: 0; padding: 0; }
 .tx-day + .tx-day { margin-top: .9rem; }
 .tx-day-head {
@@ -490,6 +498,17 @@ dialog::backdrop { background: rgba(8, 10, 14, .55); }
 .budget.is-over .bud-left { color: var(--neg); }
 .bud-left .ico { width: 1em; height: 1em; vertical-align: -.12em; }
 .budget-edit { margin-top: .8rem; }
+.card-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+
+/* ---------- your wallets and categories ---------- */
+.names-dialog { padding-bottom: 1.2rem; }
+.names-add { display: flex; gap: .5rem; margin-bottom: .8rem; }
+.names-add input { flex: 1 1 auto; min-width: 0; }
+.names { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
+.name-row { border: 1px solid var(--border); border-radius: 12px; background: var(--card-2); padding: .5rem .5rem .5rem .75rem; min-width: 0; }
+.name-head { display: flex; align-items: center; gap: .6rem; }
+.name-form { display: grid; gap: .4rem; padding: .7rem .25rem .25rem 0; }
+.name-form input, .name-form select { background-color: var(--card); }
 .budget-hint { margin: 0 0 .6rem; }
 .bud-fields { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
 .bud-field { display: grid; grid-template-columns: minmax(0, 1fr) 9.5rem; align-items: center; gap: .6rem; }
@@ -598,9 +617,12 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
   .btn-icon { min-height: 40px; padding: 0; }
 
   /* full-width, slimmer filters */
-  .toolbar { margin-bottom: .7rem; }
-  .toolbar > .seg { width: 100%; }
-  .toolbar > .seg .seg-btn { flex: 1 1 0; min-height: 34px; padding: .35rem .5rem; font-size: .88rem; }
+  .tx-tools { gap: .5rem; margin: .5rem 0 .7rem; }
+  .tx-tools .seg { width: 100%; }
+  .tx-tools .seg-btn { flex: 1 1 0; min-height: 34px; padding: .35rem .5rem; font-size: .88rem; }
+  .tx-search { flex-basis: 100%; }
+  .tx-search input { min-height: 44px; padding-left: 2.4rem; }
+  .tx-filter-btn { width: 44px; padding: 0; }
 
   /* wallets note, spending chart, data card */
   .wallet-note { font-size: .78rem; margin: 0; } /* phones get the one-line version */
@@ -685,7 +707,7 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
   .dialog-actions .btn { flex: 1 1 0; }
   .dialog-actions .spacer { display: none; }
   .dialog-actions #financeDelete { flex: 0 0 auto; padding: 0 .85rem; }
-  .insights-dialog { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+  .insights-dialog, .names-dialog { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
   .ins-card { padding: .7rem .9rem; gap: .65rem; }
   .ins-ico { width: 36px; height: 36px; border-radius: 10px; }
 
@@ -696,6 +718,18 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
   .bn-text .muted-sm { font-size: .78rem; }
   .bn-actions { width: 100%; }
   .bn-actions .btn { flex: 1 1 0; }
+  /* the everyday reminders take one line, so the balance stays in view */
+  .is-slim { flex-wrap: nowrap; padding: .5rem .6rem .5rem .7rem; }
+  .is-slim .bn-ico { width: 30px; height: 30px; border-radius: 9px; }
+  .is-slim .bn-text { flex: 1 1 0; font-size: .9rem; line-height: 1.25; }
+  .is-slim .bn-text .muted-sm, .is-slim .bn-actions .ico { display: none; }
+  .is-slim .bn-actions { width: auto; }
+  .recur-due { padding: .55rem .7rem; }
+  .recur-title { font-size: .9rem; margin-bottom: .3rem; }
+  .recur-due .due-list { gap: .5rem; }
+  .recur-due .due-row { border: 0; background: none; padding: 0; gap: 0 .6rem; }
+  .card-actions { margin-top: .65rem; }
+  .card-actions .btn { flex: 1 1 0; }
   .budgets { gap: .65rem; }
   .budget-edit { width: 100%; margin-top: .65rem; }
   .bud-field { grid-template-columns: minmax(0, 1fr) 8.5rem; }

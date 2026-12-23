@@ -64,6 +64,8 @@
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l.8-4L15.5 5.3a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6L8 19.2z"/><path d="M13.5 7.5l3 3"/></symbol>
     <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 4.5v7.2a2 2 0 0 0 .6 1.4l7.3 7.3a2 2 0 0 0 2.8 0l6.2-6.2a2 2 0 0 0 0-2.8L13.1 4.1a2 2 0 0 0-1.4-.6H4.5a1 1 0 0 0-1 1z"/><path d="M8 8h.01"/></symbol>
     <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12h.01"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20.5 20.5"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3.5 6.5h17M7 12h10M10.5 17.5h3"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 4.5v5h-5"/><path d="M19.7 9.5A8 8 0 1 0 20 14"/></symbol>
     <!-- categories -->
     <symbol id="i-cart" viewBox="0 0 24 24"><path d="M2.5 4h2.6l2.3 10.5h10.4L20 7H6"/><circle cx="9" cy="18.5" r="1.4"/><circle cx="16.5" cy="18.5" r="1.4"/></symbol>
@@ -136,7 +138,7 @@
       </div>
       <button type="button" class="btn fab" id="openFinanceModal" aria-label="Add transaction"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg> <span class="fab-label">Add transaction</span></button>
     </div>
-    <div id="updateNudge" class="card backup-nudge update-nudge" role="region" aria-labelledby="updateNudgeTitle" hidden>
+    <div id="updateNudge" class="card backup-nudge update-nudge is-slim" role="region" aria-labelledby="updateNudgeTitle" hidden>
       <span class="bn-ico" aria-hidden="true"><svg class="ico"><use href="#i-refresh"/></svg></span>
       <div class="bn-text">
         <strong id="updateNudgeTitle">Update ready</strong>
@@ -158,7 +160,7 @@
         <button id="damagedRemove" type="button" class="btn btn-ghost btn-sm">Remove</button>
       </div>
     </div>
-    <div id="backupNudge" class="card backup-nudge" role="region" aria-labelledby="backupNudgeTitle" hidden>
+    <div id="backupNudge" class="card backup-nudge is-slim" role="region" aria-labelledby="backupNudgeTitle" hidden>
       <span class="bn-ico" aria-hidden="true"><svg class="ico"><use href="#i-save"/></svg></span>
       <div class="bn-text">
         <strong id="backupNudgeTitle">No backup yet</strong>
@@ -172,14 +174,6 @@
     <div id="recurDue" class="card recur-due" role="region" aria-labelledby="recurTitle" hidden>
       <h3 class="recur-title"><svg class="ico" aria-hidden="true"><use href="#i-repeat"/></svg> <span id="recurTitle">Repeating payments due</span></h3>
       <ul id="recurDueList" class="due-list"></ul>
-    </div>
-    <div class="toolbar fin-toolbar">
-      <div class="seg" role="group" aria-label="Transactions to list">
-        <button type="button" data-range="month" class="seg-btn is-active" aria-pressed="true">Month</button>
-        <button type="button" data-range="week" class="seg-btn" aria-pressed="false">Week</button>
-        <button type="button" data-range="today" class="seg-btn" aria-pressed="false">Today</button>
-        <button type="button" data-range="all" class="seg-btn" aria-pressed="false">All</button>
-      </div>
     </div>
     <div class="fin-layout">
     <div class="fin-side">
@@ -219,7 +213,10 @@
         <div id="finWalletBalances" class="wallets"></div>
         <p id="finWalletLater" class="muted small wallet-later" hidden></p>
         <p id="finWalletEmpty" class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-wallet"/></svg>No wallet activity yet. Set what each wallet holds now to start.</p>
-        <button type="button" class="btn btn-secondary btn-sm budget-edit" id="walletEdit"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> Set balances</button>
+        <div class="card-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="walletEdit"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> Set balances</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="walletNames"><svg class="ico" aria-hidden="true"><use href="#i-wallet"/></svg> Edit wallets</button>
+        </div>
       </article>
     </div>
     <article class="card" id="recurCard" hidden>
@@ -235,6 +232,28 @@
       <div class="card-head">
         <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-list"/></svg>Transactions</h3>
         <span class="muted-sm">Tap to edit</span>
+      </div>
+      <div class="tx-tools">
+        <div class="seg" id="txRange" role="group" aria-label="Transactions to list">
+          <button type="button" data-range="month" class="seg-btn is-active" aria-pressed="true">Month</button>
+          <button type="button" data-range="week" class="seg-btn" aria-pressed="false">Week</button>
+          <button type="button" data-range="today" class="seg-btn" aria-pressed="false">Today</button>
+          <button type="button" data-range="all" class="seg-btn" aria-pressed="false">All</button>
+        </div>
+        <div class="tx-search" id="txSearchRow" hidden>
+          <svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="txSearch" type="search" autocomplete="off" placeholder="Search transactions" aria-label="Search transactions by category, description, wallet or amount" enterkeyhint="search">
+          <button type="button" class="btn btn-ghost tx-filter-btn" id="txFilterBtn" aria-expanded="false" aria-controls="txFilters" aria-label="Filter by category or wallet"><svg class="ico" aria-hidden="true"><use href="#i-filter"/></svg></button>
+        </div>
+        <div class="tx-filters" id="txFilters" hidden>
+          <select id="txCat" aria-label="Category to list"></select>
+          <select id="txWallet" aria-label="Wallet to list"></select>
+        </div>
+        <div class="tx-found" id="txFound" hidden>
+          <span id="txFoundText" role="status"></span>
+          <button type="button" class="link-btn" id="txFindAll"></button>
+          <button type="button" class="link-btn" id="txClear">Clear</button>
+        </div>
       </div>
       <ul id="financeList" class="tx-groups"></ul>
       <p id="financeEmpty" class="empty"><svg class="ico empty-ico" aria-hidden="true"><use href="#i-list"/></svg><span id="financeEmptyText">No transactions for this period.</span></p>
@@ -388,6 +407,7 @@
           <h4 id="spendHead"><svg class="ico h-ico" aria-hidden="true"><use href="#i-chart"/></svg>Spending by category <span class="muted-sm" id="spendMonth"></span></h4>
         </div>
         <div id="chartSpendCat" role="group" aria-labelledby="spendHead"></div>
+        <button type="button" class="btn btn-secondary btn-sm budget-edit" id="categoryNames"><svg class="ico" aria-hidden="true"><use href="#i-tag"/></svg> Edit categories</button>
       </div>
     </dialog>
     <dialog id="budgetDialog" aria-labelledby="budgetTitle">
@@ -419,6 +439,18 @@
           <button type="submit" class="btn" id="walletSave"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> Save</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="namesDialog" class="names-dialog" aria-labelledby="namesTitle">
+      <div class="dialog-head">
+        <h3 id="namesTitle">Edit wallets</h3>
+        <button type="button" id="namesClose" class="btn btn-ghost btn-icon" aria-label="Close dialog"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <form id="walletAdd" class="names-add" novalidate>
+        <label for="walletNew" class="visually-hidden">New wallet name</label>
+        <input id="walletNew" type="text" maxlength="30" autocomplete="off" placeholder="New wallet, e.g. BPI" enterkeyhint="done">
+        <button type="submit" class="btn"><svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg> Add</button>
+      </form>
+      <ul id="namesList" class="names"></ul>
     </dialog>
     <article class="card install-card" id="installCard" hidden>
       <h3><svg class="ico h-ico" aria-hidden="true"><use href="#i-phone"/></svg>Install the app</h3>

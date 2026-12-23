@@ -138,3 +138,79 @@ test('a change that cannot be stored is taken back', () => {
   assert.ok(a.commit(() => { a.state.finance = []; }));
   assert.equal(JSON.parse(a.localStorage.getItem(KEY)).finance.length, 0);
 });
+
+test('your own wallets are kept, backed up and merged', () => {
+  const a = app({ wallets: [{ name: 'BPI' }, { name: 'BPI' }, { name: 'Cash' }, { name: ' ' }], finance: [spend()] });
+  assert.deepEqual(plain(a.state.wallets), [{ name: 'BPI' }]);
+  assert.deepEqual(wallets(a), { Cash: -100, GCash: 0, Maya: 0, BPI: 0 }); // listed before it is used
+  const file = a.validateImport(plain(a.buildExport())).data;
+  assert.deepEqual(plain(app().mergeStates(app().state, file).state.wallets), [{ name: 'BPI' }]);
+  assert.equal(a.mergeStates(a.state, file).state.wallets.length, 1);
+  assert.deepEqual(plain(app().validateImport({ finance: [spend()] }).data.wallets), []); // a backup from before this existed
+});
+
+test('renaming a wallet moves its transactions, repeats and starting balance', () => {
+  const a = app({ wallets: [{ name: 'BPI' }], openings: [{ wallet: 'BPI', amount: 1000 }], recurring: [{ type: 'expense', amount: 5, payMethod: 'BPI' }],
+    finance: [spend({ payMethod: 'BPI' }), spend({ id: 'id-t', type: 'transfer', amount: 300, fee: 10, fromWallet: 'BPI', toWallet: 'Cash' })] });
+  a.renameWallet('BPI', 'BPI Savings');
+  assert.deepEqual(wallets(a), { Cash: 300, GCash: 0, Maya: 0, 'BPI Savings': 590 });
+  assert.equal(a.walletNames().includes('BPI'), false);
+  assert.equal(a.txBalance('BPI Savings'), -410);
+});
+
+test('combining two wallets adds their balances and changes no total', () => {
+  const a = app({ wallets: [{ name: 'BPI' }, { name: 'BDO' }], openings: [{ wallet: 'BPI', amount: 0.1 }, { wallet: 'BDO', amount: 0.2 }],
+    finance: [spend({ payMethod: 'BPI', amount: 40 }), spend({ id: 'id-t', type: 'transfer', amount: 300, fee: 10, fromWallet: 'BPI', toWallet: 'BDO' })] });
+  const total = () => a.cents(Object.values(wallets(a)).reduce((x, y) => x + y, 0)), before = total();
+  a.renameWallet('BPI', 'BDO');
+  assert.deepEqual(plain(a.state.openings), [{ wallet: 'BDO', amount: 0.3 }]);
+  assert.deepEqual([wallets(a).BDO, total()], [-49.7, before]);
+});
+
+test('renaming "Other" also takes the transactions saved without a wallet', () => {
+  const a = app({ finance: [spend({ payMethod: '' }), spend({ id: 'id-2', payMethod: 'Other' }), spend({ id: 'id-3', payMethod: 'Cash' })] });
+  a.renameWallet('Other', 'SeaBank');
+  assert.deepEqual(wallets(a), { Cash: -100, GCash: 0, Maya: 0, SeaBank: -200 });
+});
+
+test('renaming a category keeps income and expenses apart, and adds up limits', () => {
+  const a = app({ budgets: [{ category: 'Food', amount: 2000 }, { category: 'Dining Out', amount: 3000 }], recurring: [{ type: 'expense', amount: 5, category: 'food' }],
+    finance: [spend({ category: 'Food' }), spend({ id: 'id-2', category: 'food', amount: 50 }), spend({ id: 'id-3', type: 'income', category: 'Food', amount: 7 }), spend({ id: 'id-4', category: 'Dining Out' })] });
+  a.renameCategory('expense', 'Food', 'Dining Out');
+  assert.deepEqual(plain(a.state.finance.map((f) => f.category)), ['Dining Out', 'Dining Out', 'Food', 'Dining Out']);
+  assert.deepEqual(plain(a.state.budgets), [{ category: 'Dining Out', amount: 5000 }]);
+  assert.equal(a.state.recurring[0].category, 'Dining Out');
+  assert.equal(a.spendByCategory(a.state.finance)['dining out'].value, 250);
+});
+
+test('a name that only differs in capitals is the same name', () => {
+  const a = app();
+  assert.equal(a.knownName(['BPI', 'Cash'], 'bpi'), 'BPI');
+  assert.equal(a.knownName(['BPI', 'bpi'], 'bpi'), 'bpi');
+  assert.equal(a.knownName(['BPI'], 'BDO'), '');
+  assert.equal(a.tidyName('  My   bank ', 30), 'My bank');
+});
+
+test('search looks in the category, description, wallet and amount', () => {
+  const a = app();
+  const list = [spend({ id: '1', description: 'Rice at Niño store', amount: 1549 }), spend({ id: '2', category: 'Coffee', payMethod: 'GCash', amount: 150.5 }),
+    spend({ id: '3', type: 'transfer', category: 'Transfer', fromWallet: 'Maya', toWallet: 'BPI', amount: 500 }), spend({ id: '4', type: 'income', category: 'Salary', payMethod: '', amount: 15000 })];
+  const find = (text, cat = '', wallet = '') => list.filter(a.txMatcher({ text, cat, wallet })).map((f) => f.id).join('');
+  assert.equal(a.txMatcher({ text: '  ', cat: '', wallet: '' }), null);
+  assert.equal(find('nino RICE'), '1');
+  assert.equal(find('coffee cash'), '2'); // every word, anywhere: "cash" is in GCash
+  assert.equal(find('bpi'), '3');
+  assert.equal(find('₱1,549'), '1');
+  assert.equal(find('150'), '24'); // the start of the amount, not the middle of it
+  assert.equal(find('', 'transfer'), '3');
+  assert.equal(find('', '', 'Other'), '4');
+  assert.equal(find('rice', '', 'GCash'), '');
+});
+
+test('a new entry starts with the wallet used last for that type', () => {
+  const a = app({ finance: [spend({ id: '1', payMethod: 'GCash', date: day(0) }), spend({ id: '2', type: 'income', payMethod: 'Maya' }),
+    spend({ id: '3', payMethod: 'BPI', date: day(-9) }), spend({ id: '4', payMethod: 'Cash', recurId: 'id-r' })] });
+  assert.equal(a.lastUsed('expense')[0], 'BPI'); // last added, whatever its date; repeating payments don't count
+  assert.equal(a.lastUsed('income')[0], 'Maya');
+  assert.equal(a.lastUsed('transfer').length, 0);
+});

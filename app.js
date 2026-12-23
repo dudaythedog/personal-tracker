@@ -16,6 +16,12 @@ function esc(s) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
   });
 }
+function tidyName(v, max) { return String(v || '').replace(/\s+/g, ' ').trim().slice(0, max); }
+// How the list already spells this name ("bpi" -> "BPI"), or '' when it is new.
+function knownName(list, name) {
+  if (list.indexOf(name) >= 0) return name;
+  return list.filter(function (x) { return x.toLowerCase() === name.toLowerCase(); })[0] || '';
+}
 function $(sel) { return document.querySelector(sel); }
 function $all(sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); }
 
@@ -105,6 +111,7 @@ function defaultState() {
     finance: [],  // {id,type:'income'|'expense'|'transfer',amount,category,description,payMethod,fee,fromWallet,toWallet,date}
     budgets: [],  // {category, amount} monthly spending limit per expense category
     openings: [], // {wallet, amount} starting balance per wallet (what it held before the logged transactions)
+    wallets: [],  // {name} your own wallets, besides the built-in PAY_METHODS
     recurring: [],// {id,type,amount,category,payMethod,fromWallet,toWallet,fee,description,day,lastAdded:'YYYY-MM'}
     // Habits/health/goals/tasks from the earlier all-in-one tracker: no UI any more, but kept
     // untouched (and in backups) so nobody's old data is thrown away. null when there is none.
@@ -227,6 +234,13 @@ function migrate(s, skipped) {
     seenOpen[w] = true;
     return { wallet: w, amount: amount };
   });
+  var seenWal = Object.create(null);
+  d.wallets = rows('wallets', 'Wallet', function (w) {
+    var name = String(w.name || '').slice(0, 30);
+    if (!name.trim() || seenWal[name] || PAY_METHODS.indexOf(name) >= 0) return null;
+    seenWal[name] = true;
+    return { name: name };
+  });
   d.recurring = rows('recurring', 'Repeating payment', function (r) {
     var t = (r.type === 'income' || r.type === 'transfer') ? r.type : 'expense';
     var amount = Math.round(num(r.amount) * 100) / 100;
@@ -266,29 +280,31 @@ function legacyCount(l) {
 }
 
 /* ---------- UI helpers ---------- */
-function showMsg(text, isErr, withUndo, extraClass) {
+// action: true offers Undo, { label, run } offers something else.
+function showMsg(text, isErr, action, extraClass) {
   var el = $('#toast');
   if (!el) return;
-  if (!withUndo) undoSnap = null; // the Undo button is gone, so drop its snapshot
+  if (action !== true) undoSnap = null; // the Undo button is gone, so drop its snapshot
+  keepOffer = null;
   // A modal <dialog> sits in the top layer above everything; show the toast inside it
   // so messages like "Pick a category." aren't hidden behind the sheet.
   var host = topDialog() || document.body;
   if (el.parentNode !== host) host.appendChild(el);
   var warn = extraClass === 'is-warn';
-  el.innerHTML = '<svg class="ico toast-ico" aria-hidden="true"><use href="#' + (isErr || warn ? 'i-alert' : withUndo && extraClass !== 'is-done' ? 'i-trash' : 'i-check') + '"/></svg>' +
-    '<span class="toast-text"></span>' + (withUndo ? '<button type="button" class="toast-undo" id="toastUndo">Undo</button>' : '');
+  el.innerHTML = '<svg class="ico toast-ico" aria-hidden="true"><use href="#' + (isErr || warn ? 'i-alert' : action && extraClass !== 'is-done' ? 'i-trash' : 'i-check') + '"/></svg>' +
+    '<span class="toast-text"></span>' + (action ? '<button type="button" class="toast-undo" id="toastUndo">' + esc(action.label || 'Undo') + '</button>' : '');
   el.querySelector('.toast-text').textContent = text;
   el.classList.toggle('is-error', !!isErr);
-  el.classList.toggle('has-action', !!withUndo);
+  el.classList.toggle('has-action', !!action);
   el.classList.toggle('is-warn', warn);
   el.hidden = false;
   placeToast();
-  if (withUndo) $('#toastUndo').addEventListener('click', undoLast);
+  if (action) $('#toastUndo').addEventListener('click', action.run || undoLast);
   clearTimeout(dataMsgTimer);
   dataMsgTimer = setTimeout(function () {
     el.hidden = true;
-    if (withUndo) undoSnap = null;
-  }, withUndo || isErr || extraClass ? 6000 : 3500);
+    if (action === true) undoSnap = null;
+  }, action || isErr || extraClass ? 6000 : 3500);
 }
 // Phones draw the on-screen keyboard over the bottom of the page, which is where the toast sits.
 // Lift it above whatever part of the screen is covered (nothing happens when no keyboard is up).
@@ -301,7 +317,7 @@ function placeToast() {
 if (window.visualViewport) window.visualViewport.addEventListener('resize', placeToast);
 /* ---------- changing data: stored or taken back, with an optional Undo ---------- */
 var undoSnap = null;
-var SNAP_KEYS = ['finance', 'budgets', 'openings', 'recurring', 'legacy']; // everything but settings
+var SNAP_KEYS = ['finance', 'budgets', 'openings', 'wallets', 'recurring', 'legacy']; // everything but settings
 function snapData() { var o = {}; SNAP_KEYS.forEach(function (k) { o[k] = state[k]; }); return JSON.stringify(o); }
 function restoreData(snap) {
   var m = migrate(JSON.parse(snap));
@@ -465,14 +481,21 @@ function financeTotals(list) {
 }
 // Balance per wallet as of today; transactions dated later count once their day comes.
 var PAY_METHODS = ['Cash', 'GCash', 'Maya', 'Debit Card', 'Credit Card', 'Bank Transfer', 'Other'];
-// The presets plus any other wallet found in the data (e.g. from an imported backup).
+// The wallets a transaction touches; one saved without a wallet counts as "Other".
+function txWallets(f) {
+  if (f.type !== 'transfer') return [f.payMethod || 'Other'];
+  var from = f.fromWallet || 'Other', to = f.toWallet || 'Other';
+  return from === to ? [from] : [from, to];
+}
+function ownWallet(w) { return state.wallets.some(function (x) { return x.name === w; }); }
+function addWallet(w) { if (PAY_METHODS.indexOf(w) < 0 && !ownWallet(w)) state.wallets.push({ name: w }); }
+// The presets, your own, and any other wallet found in the data (e.g. from an imported backup).
 function walletNames() {
   var extra = [];
   function add(w) { if (w && PAY_METHODS.indexOf(w) < 0 && extra.indexOf(w) < 0) extra.push(w); }
+  state.wallets.forEach(function (x) { add(x.name); });
   state.openings.forEach(function (o) { add(o.wallet); });
-  state.finance.concat(state.recurring).forEach(function (f) {
-    if (f.type === 'transfer') { add(f.fromWallet); add(f.toWallet); } else add(f.payMethod);
-  });
+  state.finance.concat(state.recurring).forEach(function (f) { txWallets(f).forEach(add); });
   return PAY_METHODS.slice(0, -1).concat(extra.sort(), 'Other');
 }
 function walletBalances() {
@@ -492,9 +515,9 @@ function walletBalances() {
     }
     else add(f.payMethod, -f.amount);
   });
-  // Cash, GCash, Maya always show; other methods appear once used.
+  // Cash, GCash, Maya and your own always show; other methods appear once used.
   var PINNED = ['Cash', 'GCash', 'Maya'];
-  return walletNames().filter(function (w) { return active[w] || PINNED.indexOf(w) >= 0; })
+  return walletNames().filter(function (w) { return active[w] || PINNED.indexOf(w) >= 0 || ownWallet(w); })
     .map(function (w) { return { wallet: w, balance: cents(bal[w] || 0) }; });
 }
 // Running balance as of the end of month ym: earlier months carry into it.
@@ -534,7 +557,7 @@ function openWalletDialog() {
     return '<li class="bud-field"><label for="wal' + i + '">' + walletChip(w, 'sm') + esc(w) + '</label>' +
       '<div class="bud-input"><span class="bud-peso" aria-hidden="true">₱</span><input id="wal' + i + '" data-wallet="' + esc(w) + '" type="text" inputmode="decimal" autocomplete="off" placeholder="0" value="' + (v ? (v < 0 ? '-' : '') + esc(formatAmount(Math.abs(v))) : '') + '"></div></li>';
   }).join('');
-  openDialog($('#walletDialog'));
+  openForm($('#walletDialog'));
   try { $('#walletClose').focus({ preventScroll: true }); } catch (e) {}
 }
 function closeWalletDialog() { closeDialog($('#walletDialog')); }
@@ -563,7 +586,7 @@ function initWalletBalances() {
     });
     if (bad) { showMsg('Enter an amount like 3,000 or -1,500.', true); bad.focus(); return; }
     if (!commit(function () { state.openings = out; })) return;
-    closeWalletDialog();
+    closeSaved($('#walletDialog'));
     showMsg('Wallet balances updated.');
   });
 }
@@ -590,18 +613,81 @@ function renderFinance() {
   if (bm) bm.textContent = '· end of ' + mLabel;
   var bs = document.getElementById('finBalanceSub');
   if (bs) bs.textContent = 'Carried over ' + money(bt.carried) + ' · ' + MONTHS[(+viewMonth.slice(5, 7)) - 1] + ' net ' + (mt.balance >= 0 ? '+' : '') + money(mt.balance);
-  // Keep the month navigator in sync; only relevant in month mode.
   var picker = $('#finMonthPicker');
   if (picker && picker.value !== viewMonth) picker.value = viewMonth;
-  var nav = $('#finMonthNav');
-  if (nav) nav.hidden = financeRange !== 'month';
   var navLabel = $('#finMonthLabel');
   if (navLabel) navLabel.textContent = mLabel;
-  var items = financeRange === 'month' ? inMonthList : financeRange === 'all' ? c.sorted
+  var monthSpend = spendByCategory(inMonthList);
+  renderBudgets(viewMonth, monthSpend);
+  // the chart covers the period chosen for the list
+  renderSpendChart(financeRange === 'month' ? monthSpend : spendByCategory(periodItems()),
+    financeRange === 'month' ? mLabel : RANGE_LABEL[financeRange]);
+  $('#categoryNames').hidden = !state.finance.length;
+  renderTxList();
+}
+/* ---------- transaction list: period, search and filters ---------- */
+var txFind = { text: '', cat: '', wallet: '' };
+function periodItems() {
+  var c = calc();
+  return financeRange === 'month' ? monthItems(financeViewMonth()) : financeRange === 'all' ? c.sorted
     : c.sorted.filter(function (f) { return inRange(f.date, financeRange); });
+}
+function plainText(s) { // lower case, no accents: "nino" finds "Niño"
+  s = String(s || '').toLowerCase();
+  return s.normalize ? s.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : s;
+}
+// A test for one transaction, or null when nothing is being looked for. Every word typed has to be
+// in the category, description or wallet; a number can also be the start of the amount.
+function txMatcher(q) {
+  var words = plainText(q.text).split(/\s+/).filter(Boolean).map(function (w) {
+    return { text: w, num: /^₱?\d[\d,]*(\.\d*)?$/.test(w) ? w.replace(/[₱,]/g, '') : '' };
+  });
+  if (!words.length && !q.cat && !q.wallet) return null;
+  return function (f) {
+    if (q.cat && f.category.toLowerCase() !== q.cat) return false;
+    var wallets = txWallets(f);
+    if (q.wallet && wallets.indexOf(q.wallet) < 0) return false;
+    if (!words.length) return true;
+    var text = plainText([f.category, f.description].concat(wallets).join(' ')), amount = f.amount.toFixed(2);
+    return words.every(function (w) { return text.indexOf(w.text) >= 0 || (w.num && amount.indexOf(w.num) === 0); });
+  };
+}
+// The two filter lists offer what is in the data. A choice that no longer exists is dropped.
+function renderTxFilters() {
+  var cats = Object.create(null), used = Object.create(null);
+  calc().sorted.forEach(function (f) {
+    var k = f.category.toLowerCase();
+    if (!cats[k]) cats[k] = f.category;
+    txWallets(f).forEach(function (w) { used[w] = true; });
+  });
+  function fill(id, key, all, opts) {
+    if (!opts.some(function (o) { return o[0] === txFind[key]; })) txFind[key] = '';
+    $(id).innerHTML = '<option value="">' + all + '</option>' + opts.map(function (o) {
+      return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>';
+    }).join('');
+    $(id).value = txFind[key];
+  }
+  fill('#txCat', 'cat', 'All categories', Object.keys(cats).sort().map(function (k) { return [k, cats[k]]; }));
+  fill('#txWallet', 'wallet', 'All wallets', walletNames().filter(function (w) { return used[w]; }).map(function (w) { return [w, w]; }));
+}
+var RANGE_IN = { week: ' this week', today: ' today', all: '' };
+function renderTxList() {
+  var items = periodItems(), match = txMatcher(txFind), everywhere = 0;
+  if (match) {
+    items = items.filter(match);
+    everywhere = calc().sorted.filter(match).length;
+    var sum = financeTotals(items);
+    $('#txFoundText').textContent = items.length + ' found' + (financeRange === 'month' ? ' in ' + monthLabel(financeViewMonth()) : RANGE_IN[financeRange]) +
+      (sum.expense ? ' · ' + money(sum.expense) + ' spent' : '') + (sum.income ? ' · ' + money(sum.income) + ' received' : '');
+    $('#txFindAll').hidden = everywhere <= items.length;
+    $('#txFindAll').textContent = 'Show all ' + everywhere;
+  }
+  $('#txFound').hidden = !match;
+  $('#txSearchRow').hidden = !state.finance.length;
+  $('#txFilterBtn').classList.toggle('is-on', !!(txFind.cat || txFind.wallet));
   $('#financeEmpty').style.display = items.length ? 'none' : '';
-  $('#financeEmptyText').textContent = state.finance.length ? 'No transactions for this period.'
-    : 'No transactions yet. Add your first one with the + button.';
+  $('#financeEmptyText').textContent = !state.finance.length ? 'No transactions yet. Add your first one with the + button.'
+    : !match ? 'No transactions for this period.' : everywhere ? 'Nothing found in this period.' : 'Nothing found.';
   // Group by day (items are already newest first), like a bank statement.
   var groups = [];
   items.forEach(function (f) {
@@ -623,11 +709,48 @@ function renderFinance() {
       '<svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg> Show older (' + (items.length - shown) + ' more)</button></li>';
   }
   $('#financeList').innerHTML = html;
-  var bym = budgetMonth(), monthSpend = spendByCategory(monthItems(bym));
-  renderBudgets(bym, monthSpend);
-  // the chart covers the same period as the list below it
-  renderSpendChart(financeRange === 'month' ? monthSpend : spendByCategory(items),
-    financeRange === 'month' ? monthLabel(bym) : RANGE_LABEL[financeRange]);
+}
+function setRange(range) {
+  financeRange = range;
+  txLimit = TX_PAGE;
+  $all('#txRange .seg-btn').forEach(function (b) {
+    b.classList.toggle('is-active', b.dataset.range === range);
+    b.setAttribute('aria-pressed', b.dataset.range === range ? 'true' : 'false');
+  });
+}
+function goMonth(ym) { financeMonth = ym; setRange('month'); renderFinance(); }
+function initTxList() {
+  $all('#txRange .seg-btn').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var range = b.dataset.range;
+      // Week and Today are about now, and so is tapping Month a second time: back to this month.
+      if (range === 'week' || range === 'today' || (range === 'month' && financeRange === 'month')) financeMonth = monthKey(todayStr());
+      setRange(range);
+      renderFinance();
+    });
+  });
+  $('#finPrevMonth').addEventListener('click', function () { goMonth(shiftMonth(financeViewMonth(), -1)); });
+  $('#finNextMonth').addEventListener('click', function () { goMonth(shiftMonth(financeViewMonth(), 1)); });
+  $('#finMonthPicker').addEventListener('change', function (e) {
+    if (/^\d{4}-\d{2}$/.test(e.target.value)) goMonth(e.target.value);
+  });
+  function find(key, value) { txFind[key] = value; txLimit = TX_PAGE; renderTxList(); }
+  var search = $('#txSearch');
+  search.addEventListener('input', function () { find('text', search.value); });
+  search.addEventListener('keydown', function (e) { if (e.key === 'Enter') search.blur(); }); // puts the phone keyboard away
+  $('#txCat').addEventListener('change', function (e) { find('cat', e.target.value); });
+  $('#txWallet').addEventListener('change', function (e) { find('wallet', e.target.value); });
+  $('#txFilterBtn').addEventListener('click', function () {
+    var box = $('#txFilters');
+    box.hidden = !box.hidden;
+    $('#txFilterBtn').setAttribute('aria-expanded', box.hidden ? 'false' : 'true');
+  });
+  $('#txFindAll').addEventListener('click', function () { setRange('all'); renderFinance(); });
+  $('#txClear').addEventListener('click', function () {
+    txFind = { text: '', cat: '', wallet: '' };
+    search.value = $('#txCat').value = $('#txWallet').value = '';
+    txLimit = TX_PAGE; renderTxList();
+  });
 }
 /* ---------- monthly budgets per expense category ---------- */
 // Spending per category in a month: [{ label, value }]; categories match ignoring case,
@@ -647,8 +770,6 @@ function spendByCategory(list) {
   Object.keys(by).forEach(function (k) { by[k].value = cents(by[k].value); });
   return by; // keyed by lower-case category
 }
-// Budgets are monthly. The month navigator only shows in Month mode; otherwise they track this month.
-function budgetMonth() { return financeRange === 'month' ? financeViewMonth() : monthKey(todayStr()); }
 function renderBudgets(ym, spent) {
   $('#budgetMonth').textContent = '· ' + monthLabel(ym);
   var rows = state.budgets.map(function (b) {
@@ -726,7 +847,7 @@ function openBudgetDialog() {
     return '<li class="bud-field"><label for="bud' + i + '">' + catChip(c, 'sm') + esc(c) + '</label>' +
       '<div class="bud-input"><span class="bud-peso" aria-hidden="true">₱</span><input id="bud' + i + '" data-cat="' + esc(c) + '" type="text" inputmode="decimal" autocomplete="off" placeholder="No limit" value="' + esc(val) + '"></div></li>';
   }).join('');
-  openDialog($('#budgetDialog'));
+  openForm($('#budgetDialog'));
   try { $('#budgetClose').focus({ preventScroll: true }); } catch (e) {}
 }
 function closeBudgetDialog() { closeDialog($('#budgetDialog')); }
@@ -754,7 +875,7 @@ function initBudgets() {
     });
     if (bad) { showMsg('Enter an amount like 5,000 or leave it blank.', true); bad.focus(); return; }
     if (!commit(function () { state.budgets = out; })) return;
-    closeBudgetDialog();
+    closeSaved($('#budgetDialog'));
     showMsg(out.length ? 'Budgets saved.' : 'Budgets cleared.');
   });
 }
@@ -827,15 +948,17 @@ function updateWalletBtn(id) {
 }
 function updatePayBtn() { WALLET_PICKERS.forEach(updateWalletBtn); }
 function renderWalletPicker(id) {
-  var cur = $('#' + id).value;
-  $('#' + id + 'Grid').innerHTML = walletNames().map(function (w) {
+  var cur = $('#' + id).value, names = walletNames();
+  if (cur && names.indexOf(cur) < 0) names.splice(names.length - 1, 0, cur); // typed just now, not saved yet
+  $('#' + id + 'Grid').innerHTML = names.map(function (w) {
     return '<button type="button" class="cat-chip pay-chip" aria-pressed="' + (w === cur) + '" data-wallet="' + esc(w) + '">' +
       walletChip(w, 'sm') + '<span class="cat-name">' + esc(w) + '</span></button>';
-  }).join('');
+  }).join('') +
+    '<button type="button" class="cat-chip cat-chip-custom" data-wallet-new="1">' + chip('plus', '#64748b', 'sm') + '<span class="cat-name">New…</span></button>';
 }
 function openWalletPanel(id, open) {
   var panel = $('#' + id + 'Panel'), btn = $('#' + id + 'Btn');
-  if (!open) { panel.hidden = true; btn.setAttribute('aria-expanded', 'false'); return; }
+  if (!open) { panel.hidden = true; $('#' + id + 'Custom').hidden = true; btn.setAttribute('aria-expanded', 'false'); return; }
   closeAllPickers();
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   renderWalletPicker(id);
@@ -850,19 +973,35 @@ function closeAllPickers() {
 }
 function initPayPicker() {
   WALLET_PICKERS.forEach(function (id) {
-    $('#' + id + 'Btn').addEventListener('click', function () { openWalletPanel(id, $('#' + id + 'Panel').hidden); });
-    $('#' + id + 'Grid').addEventListener('click', function (e) {
-      var chip = e.target.closest ? e.target.closest('[data-wallet]') : null;
-      if (!chip) return;
-      var v = chip.getAttribute('data-wallet');
+    $('#' + id + 'Panel').insertAdjacentHTML('beforeend', '<div class="cat-custom" id="' + id + 'Custom" hidden>' +
+      '<label for="' + id + 'New" class="visually-hidden">New wallet</label><input id="' + id + 'New" type="text" maxlength="30" autocomplete="off" placeholder="Name, e.g. BPI" enterkeyhint="done">' +
+      '<button type="button" class="btn btn-sm" id="' + id + 'NewOk"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> Use</button></div>');
+    var input = $('#' + id + 'New');
+    function pick(v) {
       // Transfers: picking the wallet already on the other side swaps them.
       var other = id === 'finFrom' ? 'finTo' : id === 'finTo' ? 'finFrom' : null;
       if (other && $('#' + other).value === v) setWallet(other, $('#' + id).value);
       setWallet(id, v);
+      walletPicked = true;
       updatePayBtn();
       openWalletPanel(id, false);
       try { $('#' + id + 'Btn').focus({ preventScroll: true }); } catch (err) {}
+    }
+    function useNew() { // it joins your wallets when the transaction is saved
+      var v = tidyName(input.value, 30);
+      if (!v) { input.focus(); return; }
+      input.value = '';
+      pick(knownName(walletNames(), v) || v);
+    }
+    $('#' + id + 'Btn').addEventListener('click', function () { openWalletPanel(id, $('#' + id + 'Panel').hidden); });
+    $('#' + id + 'Grid').addEventListener('click', function (e) {
+      if (dataFrom(e, 'data-wallet-new')) { $('#' + id + 'Custom').hidden = false; input.focus(); return; }
+      var v = dataFrom(e, 'data-wallet');
+      if (v) pick(v);
     });
+    $('#' + id + 'NewOk').addEventListener('click', useNew);
+    // Enter picks the wallet instead of submitting the whole form.
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); useNew(); } });
   });
 }
 
@@ -905,6 +1044,11 @@ var CAT_WORDS = [
   [/salary|work|office|job|payroll/, 'briefcase', '#16a34a'],
   [/loan|debt|credit|utang/, 'coins', '#b45309']
 ];
+function nameColor(name) { // a stable color per name
+  var h = 0;
+  for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  return 'hsl(' + h + ' 55% 45%)';
+}
 var catMetaCache = {};
 function catMeta(name) { // -> [icon id, color]
   var k = String(name || '').toLowerCase(), m = catMetaCache[k], i;
@@ -913,12 +1057,7 @@ function catMeta(name) { // -> [icon id, color]
   var all = CAT_PRESETS.expense.concat(CAT_PRESETS.income);
   for (i = 0; !m && i < all.length; i++) if (all[i][0].toLowerCase() === k) m = [all[i][1], all[i][2]];
   for (i = 0; !m && i < CAT_WORDS.length; i++) if (CAT_WORDS[i][0].test(k)) m = [CAT_WORDS[i][1], CAT_WORDS[i][2]];
-  if (!m) { // a stable color per name
-    var h = 0;
-    for (i = 0; i < k.length; i++) h = (h * 31 + k.charCodeAt(i)) % 360;
-    m = ['tag', 'hsl(' + h + ' 55% 45%)'];
-  }
-  return (catMetaCache[k] = m);
+  return (catMetaCache[k] = m || ['tag', nameColor(k)]);
 }
 function catChip(name, cls) { var m = catMeta(name); return chip(m[0], m[1], cls); }
 // Soft hyphens (­) so long names break cleanly inside a narrow chip on any browser.
@@ -940,7 +1079,7 @@ function catOptions() {
     var key = f.category.toLowerCase();
     if (seen[key] || catIn(opts, f.category)) return;
     seen[key] = true;
-    if (Object.keys(seen).length <= 6) opts.splice(opts.length - 1, 0, [f.category]); // before "Other"
+    opts.splice(opts.length - 1, 0, [f.category]); // before "Other"
   });
   // Keep an unsaved custom value (typed just now, or being edited) visible too.
   var cur = $('#finCategory').value.trim();
@@ -1010,13 +1149,34 @@ function initCatPicker() {
   });
   $('#finCategory').addEventListener('input', updateCatBtn);
 }
+/* A new entry starts with the wallet used last time for the same type (salary may go to Maya while
+   expenses come from GCash). Repeating payments don't count: adding rent isn't a new habit. */
+var walletPicked = false; // the user chose one in this form, so switching type leaves it alone
+function lastUsed(type) {
+  for (var i = state.finance.length - 1; i >= 0; i--) { // in the order they were added
+    if (state.finance[i].type === type && !state.finance[i].recurId) return txWallets(state.finance[i]);
+  }
+  return [];
+}
+function startWallets() {
+  var pay = lastUsed($('#finType').value === 'income' ? 'income' : 'expense'), move = lastUsed('transfer');
+  if (move.length < 2) move = ['Maya', 'GCash'];
+  setWallet('finPay', pay[0] || 'Cash');
+  setWallet('finFrom', move[0]); setWallet('finTo', move[1]);
+}
+function pickType(t) {
+  $('#finType').value = t;
+  if (!editingFinanceId && !walletPicked) startWallets();
+  toggleFinanceType();
+}
 /* Finance modal: the add/edit form lives in a native <dialog>. */
 function financeDialog() { return $('#financeDialog'); }
 function resetFinanceForm() {
   editingFinanceId = null;
   $('#financeForm').reset();
   $('#finDate').value = todayStr(); $('#finType').value = 'expense';
-  $('#finPay').value = 'Cash'; openCatPanel(false); openPayPanel(false); toggleFinanceType();
+  walletPicked = false; startWallets();
+  openCatPanel(false); openPayPanel(false); toggleFinanceType();
   fieldError($('#finAmount'), ''); fieldError($('#finFee'), '');
   $('#financeFormTitle').textContent = 'Add transaction';
   $('#financeSubmitText').textContent = 'Add';
@@ -1049,21 +1209,44 @@ function closeOnBackdrop(d, close) {
     if (e.target !== d) return;
     var r = d.getBoundingClientRect();
     var inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    if (!inside && (e.clientX || e.clientY)) close();
+    if (inside || (!e.clientX && !e.clientY)) return;
+    if (formChanged(d)) showMsg('Not saved yet. Tap ✕ to discard it.', false, null, 'is-warn');
+    else close();
   });
 }
-// Esc closes a dialog without going through closeDialog; 'close' doesn't bubble, so capture it.
-document.addEventListener('close', function (e) { if (e.target.tagName === 'DIALOG') rehomeToast(); }, true);
+/* Sheets with a form: nothing typed is lost to a stray tap. A tap outside leaves a changed sheet
+   open (above). Closing it any other way (Cancel, ✕, Esc, the phone's Back) offers to bring it
+   back; what was typed is still in it, because a sheet is only filled in when it is opened. */
+var keepOffer = null; // the sheet the toast is offering to bring back
+function formValues(d) {
+  // A new transaction starts with a type and wallets chosen, so changing only those is nothing to lose.
+  var fields = d === financeDialog() && !editingFinanceId ? 'input' : 'input, select';
+  return Array.prototype.map.call(d.querySelectorAll(fields), function (x) { return x.type === 'checkbox' ? x.checked : x.value; }).join('\n');
+}
+function markUnchanged(d) { d.formStart = formValues(d); }
+function formChanged(d) { return d.formStart != null && formValues(d) !== d.formStart; }
+function openForm(d) {
+  if (keepOffer === d) { $('#toast').hidden = true; keepOffer = null; } // it has just been filled in anew
+  openDialog(d);
+  markUnchanged(d);
+}
+function closeSaved(d) { d.formStart = null; closeDialog(d); } // saved or deleted: nothing to bring back
+// Every way of closing ends here, also Esc and Back. 'close' doesn't bubble, so capture it.
+document.addEventListener('close', function (e) {
+  var d = e.target;
+  if (d.tagName !== 'DIALOG') return;
+  rehomeToast();
+  if (d.open || !formChanged(d)) return; // it fires a moment later: the sheet may be open again
+  showMsg('Closed without saving.', false, { label: 'Keep editing', run: function () { $('#toast').hidden = true; openDialog(d); } });
+  keepOffer = d;
+}, true);
 function openFinanceDialog() {
-  openDialog(financeDialog());
+  openForm(financeDialog());
   // New entry: jump straight to the amount. Editing: don't pop the phone keyboard over the details.
   if (!editingFinanceId) $('#finAmount').focus();
   else { try { $('#financeClose').focus({ preventScroll: true }); } catch (e) {} }
 }
-function closeFinanceDialog() {
-  closeDialog(financeDialog());
-  resetFinanceForm();
-}
+function closeFinanceDialog() { closeDialog(financeDialog()); }
 function initFinance() {
   $('#finDate').value = todayStr();
   initCatPicker();
@@ -1076,7 +1259,7 @@ function initFinance() {
   $('#financeDelete').addEventListener('click', function () {
     var id = editingFinanceId;
     if (!id) return;
-    closeFinanceDialog();
+    closeSaved(financeDialog());
     commitWithUndo('Transaction deleted.', function () {
       state.finance = state.finance.filter(function (x) { return x.id !== id; });
     });
@@ -1084,7 +1267,7 @@ function initFinance() {
   $('#financeClose').addEventListener('click', closeFinanceDialog);
   closeOnBackdrop(financeDialog(), closeFinanceDialog);
   $all('.type-seg .seg-btn').forEach(function (b) {
-    b.addEventListener('click', function () { $('#finType').value = b.dataset.fintype; toggleFinanceType(); });
+    b.addEventListener('click', function () { pickType(b.dataset.fintype); });
   });
   // Arrow keys move between Expense / Income / Transfer, like any radio group.
   $('.type-seg').addEventListener('keydown', function (e) {
@@ -1093,42 +1276,17 @@ function initFinance() {
     e.preventDefault();
     var btns = $all('.type-seg .seg-btn');
     var next = btns[(btns.indexOf(document.activeElement) + step + btns.length) % btns.length];
-    $('#finType').value = next.dataset.fintype;
-    toggleFinanceType();
+    pickType(next.dataset.fintype);
     next.focus();
   });
-  // ESC key. The 'close' event fires asynchronously, so skip the reset if the sheet
-  // was already reopened (e.g. a quick tap on another transaction).
-  financeDialog().addEventListener('close', function () { if (!financeDialog().open) resetFinanceForm(); });
-  $('#finType').addEventListener('change', toggleFinanceType);
+  $('#finType').addEventListener('change', function () { pickType($('#finType').value); });
   var amtInput = $('#finAmount');
   amtInput.addEventListener('input', function () { formatAmountLive(amtInput); fieldError(amtInput, ''); });
   amtInput.addEventListener('blur', function () { formatAmountBlur(amtInput); });
   var feeInput = $('#finFee');
   feeInput.addEventListener('input', function () { formatAmountLive(feeInput); fieldError(feeInput, ''); });
   feeInput.addEventListener('blur', function () { formatAmountBlur(feeInput); });
-  $all('#view-finance .toolbar .seg-btn').forEach(function (b) {
-    b.addEventListener('click', function () {
-      $all('#view-finance .toolbar .seg-btn').forEach(function (x) {
-        x.classList.toggle('is-active', x === b);
-        x.setAttribute('aria-pressed', x === b ? 'true' : 'false');
-      });
-      financeRange = b.dataset.range;
-      txLimit = TX_PAGE;
-      if (financeRange === 'month') financeMonth = monthKey(todayStr()); // "This month" jumps back to now
-      renderFinance();
-    });
-  });
-  var prevBtn = $('#finPrevMonth'), nextBtn = $('#finNextMonth'), picker = $('#finMonthPicker');
-  if (prevBtn) prevBtn.addEventListener('click', function () {
-    financeMonth = shiftMonth(financeViewMonth(), -1); txLimit = TX_PAGE; renderFinance();
-  });
-  if (nextBtn) nextBtn.addEventListener('click', function () {
-    financeMonth = shiftMonth(financeViewMonth(), 1); txLimit = TX_PAGE; renderFinance();
-  });
-  if (picker) picker.addEventListener('change', function () {
-    if (/^\d{4}-\d{2}$/.test(picker.value)) { financeMonth = picker.value; txLimit = TX_PAGE; renderFinance(); }
-  });
+  initTxList();
   $('#financeForm').addEventListener('submit', function (e) {
     e.preventDefault();
     var kind = $('#finType').value;
@@ -1154,7 +1312,7 @@ function initFinance() {
         date: dateVal
       };
       if (!commit(function () { repeats = upsertTx(tobj); })) return; // not stored: keep what was typed
-      closeFinanceDialog();
+      closeSaved(financeDialog());
       showMsg('Transfer saved' + repeats);
       return;
     }
@@ -1173,7 +1331,7 @@ function initFinance() {
       fee: 0, fromWallet: '', toWallet: ''
     };
     if (!commit(function () { repeats = upsertTx(obj); })) return;
-    closeFinanceDialog();
+    closeSaved(financeDialog());
     savedMsg(obj, (isIncome ? 'Income' : 'Expense') + ' of ' + money(obj.amount) + ' saved' + repeats);
   });
   $('#financeList').addEventListener('click', function (e) {
@@ -1182,6 +1340,7 @@ function initFinance() {
     if (ed) {
       var f = state.finance.find(function (x) { return x.id === ed; });
       if (!f) return;
+      resetFinanceForm();
       editingFinanceId = ed;
       $('#finType').value = f.type;
       $('#finAmount').value = formatAmount(f.amount);
@@ -1223,6 +1382,7 @@ function upsertTx(obj) {
     obj.recurId = '';
   }
   if (prev) state.finance[state.finance.indexOf(prev)] = obj; else state.finance.push(obj);
+  txWallets(obj).forEach(addWallet);
   return end;
 }
 function daysIn(ym) { return new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(); }
@@ -1323,14 +1483,14 @@ function chip(icon, color, cls) {
   return '<span class="w-avatar ' + (cls || '') + '" style="--wc:' + color + '" aria-hidden="true"><svg class="ico"><use href="#i-' + icon + '"/></svg></span>';
 }
 function walletChip(w, cls) {
-  var st = WALLET_STYLE[w] || [String(w || '?').charAt(0).toUpperCase(), '#64748b'];
+  var st = WALLET_STYLE[w] || [String(w || '?').charAt(0).toUpperCase(), nameColor(String(w || ''))];
   if (st[0].indexOf('i-') === 0) return chip(st[0].slice(2), st[1], cls);
   return '<span class="w-avatar ' + (cls || '') + '" style="--wc:' + st[1] + '" aria-hidden="true">' + esc(st[0]) + '</span>';
 }
 function paintWallets(box, emptyEl, totalEl) {
   if (!box) return;
   var rows = walletBalances();
-  var hasActivity = state.finance.length > 0 || state.openings.length > 0;
+  var hasActivity = state.finance.length > 0 || state.openings.length > 0 || state.wallets.length > 0;
   var today = todayStr(), later = state.finance.filter(function (f) { return f.date > today; }).length;
   $('#finWalletLater').hidden = !later;
   $('#finWalletLater').textContent = later === 1 ? '1 transaction dated after today is not counted yet.' : later + ' transactions dated after today are not counted yet.';
@@ -1347,6 +1507,175 @@ function paintWallets(box, emptyEl, totalEl) {
       '<span class="w-text"><span class="w-name">' + esc(r.wallet) + '</span>' +
       '<span class="w-amt ' + cls + '">' + esc(money(r.balance)) + '</span></span></div>';
   }).join('');
+}
+
+/* ---------- your wallets and categories: add, rename, combine, remove ---------- */
+var namesKind = 'wallet', namesEdit = ''; // namesEdit = nameKey() of the one being renamed
+function nameKey(r) { return r.type + '|' + (r.type === 'wallet' ? r.name : r.name.toLowerCase()); }
+// Every name in use, yours before the built-in ones. An expense category and an income category
+// with the same name are two different things.
+function nameRows(kind) { // -> [{ type: 'wallet'|'expense'|'income', name, own, tx, repeats, amount }]
+  var rows = [], by = Object.create(null);
+  function row(type, name) {
+    var r = { type: type, name: name, tx: 0, repeats: 0, amount: 0 }, k = nameKey(r);
+    if (by[k]) return by[k];
+    r.own = type === 'wallet' ? PAY_METHODS.indexOf(name) < 0 : !catIn(CAT_PRESETS[type], name);
+    rows.push(by[k] = r);
+    return r;
+  }
+  function count(list, what) {
+    list.forEach(function (f) {
+      if (kind === 'wallet') txWallets(f).forEach(function (w) { row('wallet', w)[what]++; });
+      else if (f.type !== 'transfer') row(f.type, f.category)[what]++;
+    });
+  }
+  count(calc().sorted, 'tx');
+  count(state.recurring, 'repeats');
+  if (kind === 'wallet') {
+    state.wallets.forEach(function (w) { row('wallet', w.name); });
+    state.openings.forEach(function (o) { row('wallet', o.wallet).amount = o.amount; });
+  } else state.budgets.forEach(function (b) { if (b.category !== FEES_CAT) row('expense', b.category).amount = b.amount; });
+  return rows.sort(function (a, b) { return (b.own - a.own) || (a.type < b.type ? -1 : a.type > b.type ? 1 : a.name.localeCompare(b.name)); });
+}
+// The other names this one could be combined with.
+function nameChoices(r) {
+  var names = r.type === 'wallet' ? walletNames() : CAT_PRESETS[r.type].map(function (c) { return c[0]; });
+  if (r.type !== 'wallet') nameRows('category').forEach(function (x) { if (x.type === r.type && x.own) names.push(x.name); });
+  return names.filter(function (n) { return nameKey({ type: r.type, name: n }) !== nameKey(r); });
+}
+// One row per name; the amounts of rows that now share a name are added together.
+function addUp(rows, key, anyCase) {
+  var by = Object.create(null), out = [];
+  rows.forEach(function (r) {
+    var k = anyCase ? r[key].toLowerCase() : r[key];
+    if (by[k]) by[k].amount = cents(by[k].amount + r.amount); else out.push(by[k] = r);
+  });
+  return out.filter(function (r) { return r.amount; });
+}
+function renameWallet(from, to) {
+  state.finance.concat(state.recurring).forEach(function (f) {
+    ['payMethod', 'fromWallet', 'toWallet'].forEach(function (k) {
+      var counts = (k === 'payMethod') !== (f.type === 'transfer'); // a blank one that counts is "Other"
+      if (f[k] === from || (counts && !f[k] && from === 'Other')) f[k] = to;
+    });
+  });
+  state.openings.forEach(function (o) { if (o.wallet === from) o.wallet = to; });
+  state.openings = addUp(state.openings, 'wallet');
+  state.wallets = state.wallets.filter(function (w) { return w.name !== from; });
+  addWallet(to);
+}
+function renameCategory(type, from, to) {
+  var k = from.toLowerCase();
+  state.finance.concat(state.recurring).forEach(function (f) { if (f.type === type && f.category.toLowerCase() === k) f.category = to; });
+  if (type !== 'expense') return; // only expenses have a monthly limit
+  state.budgets.forEach(function (b) { if (b.category.toLowerCase() === k) b.category = to; });
+  state.budgets = addUp(state.budgets, 'category', true);
+}
+function nameUses(r) {
+  var out = [];
+  if (r.type !== 'wallet') out.push(r.type === 'income' ? 'Income' : 'Expense');
+  if (r.tx) out.push(plural(r.tx, 'transaction'));
+  if (r.repeats) out.push('repeats monthly');
+  if (r.amount) out.push(r.type === 'wallet' ? 'starting balance' : 'monthly limit');
+  return (r.tx || r.repeats || r.amount ? out : out.concat('not used yet')).join(' · ');
+}
+// What saving this name will do, in words.
+function nameHint(r, typed) {
+  var name = tidyName(typed, 40), into = knownName(nameChoices(r), name);
+  if (!name || (!into && name === r.name)) return '';
+  var other = into && nameRows(namesKind).filter(function (x) { return nameKey(x) === nameKey({ type: r.type, name: into }); })[0];
+  var between = !into || r.type !== 'wallet' ? 0 : state.finance.filter(function (f) {
+    var w = f.type === 'transfer' ? txWallets(f) : [];
+    return w.length === 2 && w.indexOf(r.name) >= 0 && w.indexOf(into) >= 0;
+  }).length;
+  return (into ? 'Moves ' + plural(r.tx, 'transaction') + ' into ' + into + '.' : 'Changes ' + plural(r.tx, 'transaction') + '.') +
+    (other && r.amount && other.amount ? (r.type === 'wallet' ? ' Their balances are added together.' : ' Their monthly limits are added together: ' + money(r.amount + other.amount) + '.') : '') +
+    (between ? ' ' + plural(between, 'transfer') + ' between the two will show ' + into + ' → ' + into + '.' : '') +
+    (r.own ? '' : ' ' + r.name + ' is built in, so it stays in the list.');
+}
+function renderNames() {
+  var wallet = namesKind === 'wallet', rows = nameRows(namesKind);
+  $('#namesTitle').textContent = wallet ? 'Edit wallets' : 'Edit categories';
+  $('#walletAdd').hidden = !wallet;
+  $('#namesList').innerHTML = rows.map(function (r) {
+    var k = esc(nameKey(r)), open = nameKey(r) === namesEdit;
+    return '<li class="name-row"><div class="name-head">' + (wallet ? walletChip(r.name, 'sm') : catChip(r.name, 'sm')) +
+      '<div class="due-text"><span class="due-title">' + esc(r.name) + '</span><span class="due-meta">' + esc(nameUses(r)) + '</span></div>' +
+      (open ? '' : '<button type="button" class="btn btn-ghost btn-sm" data-name-edit="' + k + '" aria-label="Rename ' + esc(r.name) + '">Rename</button>') + '</div>' +
+      (!open ? '' : '<form class="name-form" id="nameForm" novalidate>' +
+        '<label for="nameNew">New name</label><input id="nameNew" type="text" maxlength="' + (wallet ? 30 : 40) + '" autocomplete="off" enterkeyhint="done" value="' + esc(r.name) + '">' +
+        '<label for="nameInto">Or combine it with</label><select id="nameInto"><option value="">Choose…</option>' +
+          nameChoices(r).map(function (n) { return '<option>' + esc(n) + '</option>'; }).join('') + '</select>' +
+        '<p class="muted small" id="nameHint" role="status"></p><div class="row">' +
+        (wallet && ownWallet(r.name) && !r.tx && !r.repeats && !r.amount ? '<button type="button" class="btn btn-danger btn-sm" id="nameRemove">Remove</button>' : '') +
+        '<span class="spacer"></span><button type="button" class="btn btn-ghost btn-sm" id="nameCancel">Cancel</button>' +
+        '<button type="submit" class="btn btn-sm" id="nameSave">Rename</button></div></form>') + '</li>';
+  }).join('');
+  markUnchanged($('#namesDialog'));
+}
+function initNames() {
+  var d = $('#namesDialog'), list = $('#namesList');
+  function close() { closeDialog(d); }
+  function open(kind) {
+    namesKind = kind; namesEdit = '';
+    $('#walletNew').value = '';
+    renderNames();
+    openForm(d);
+    try { $('#namesClose').focus({ preventScroll: true }); } catch (e) {}
+  }
+  function editing() { return nameRows(namesKind).filter(function (r) { return nameKey(r) === namesEdit; })[0]; }
+  function edit(key) { namesEdit = key; renderNames(); }
+  function preview() {
+    var r = editing(), v = tidyName($('#nameNew').value, 40);
+    if (!r) return;
+    $('#nameHint').textContent = nameHint(r, v);
+    $('#nameSave').textContent = knownName(nameChoices(r), v) ? 'Combine' : 'Rename';
+  }
+  $('#walletNames').addEventListener('click', function () { open('wallet'); });
+  $('#categoryNames').addEventListener('click', function () { open('category'); });
+  $('#namesClose').addEventListener('click', close);
+  closeOnBackdrop(d, close);
+  $('#walletAdd').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var input = $('#walletNew'), v = tidyName(input.value, 30), known = knownName(walletNames(), v);
+    if (!v) { input.focus(); return; }
+    if (known) { showMsg(known + ' is already in your wallets.', true); return; }
+    if (!commit(function () { addWallet(v); })) return;
+    input.value = '';
+    markUnchanged(d);
+    showMsg(v + ' added. Use Set balances to say what it holds.');
+  });
+  list.addEventListener('click', function (e) {
+    var key = dataFrom(e, 'data-name-edit'), id = e.target.id, r = editing();
+    if (key) {
+      edit(key);
+      $('#nameNew').focus(); $('#nameNew').select();
+      try { $('#nameForm').scrollIntoView({ block: 'nearest' }); } catch (err) {}
+    } else if (id === 'nameCancel') edit('');
+    else if (id === 'nameRemove' && r) {
+      namesEdit = '';
+      commitWithUndo(r.name + ' removed.', function () { state.wallets = state.wallets.filter(function (w) { return w.name !== r.name; }); });
+    }
+  });
+  list.addEventListener('input', function (e) {
+    if (e.target.id === 'nameInto' && e.target.value) $('#nameNew').value = e.target.value;
+    preview();
+  });
+  list.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var r = editing(), v = tidyName($('#nameNew').value, namesKind === 'wallet' ? 30 : 40), key = namesEdit;
+    if (!r) return;
+    if (!v) { showMsg('Type a name.', true); $('#nameNew').focus(); return; }
+    var into = knownName(nameChoices(r), v), to = into || v;
+    namesEdit = '';
+    if (to === r.name) { renderNames(); return; }
+    if (commitWithUndo(r.name + (into ? ' combined with ' : ' renamed to ') + to + '.', function () {
+      if (r.type === 'wallet') renameWallet(r.name, to); else renameCategory(r.type, r.name, to);
+    }, 'is-done')) return;
+    edit(key); // not stored: keep what was typed
+    $('#nameNew').value = v;
+    preview();
+  });
 }
 
 /* ---------- backup reminder ---------- */
@@ -1406,7 +1735,7 @@ function buildExport() {
     version: SCHEMA_VERSION,
     exportDate: new Date().toISOString(),
     data: (function () {
-      var d = { finance: state.finance, budgets: state.budgets, openings: state.openings, recurring: state.recurring };
+      var d = { finance: state.finance, budgets: state.budgets, openings: state.openings, wallets: state.wallets, recurring: state.recurring };
       if (state.legacy) d.legacy = state.legacy;
       return d;
     })()
@@ -1429,7 +1758,7 @@ function validateImport(obj) {
     if (!Array.isArray(data[name])) return null;
     return data[name];
   }
-  var names = ['habits', 'health', 'finance', 'goals', 'tasks', 'budgets', 'openings', 'recurring'];
+  var names = ['habits', 'health', 'finance', 'goals', 'tasks', 'budgets', 'openings', 'wallets', 'recurring'];
   for (var i = 0; i < names.length; i++) {
     if (checkArr(names[i]) === null) return { ok: false, error: 'Field "' + names[i] + '" must be an array.' };
   }
@@ -1437,7 +1766,7 @@ function validateImport(obj) {
   var candidate = {
     version: Number(obj.version) || SCHEMA_VERSION,
     finance: data.finance || [], budgets: data.budgets || [],
-    openings: data.openings || [], recurring: data.recurring || [],
+    openings: data.openings || [], wallets: data.wallets || [], recurring: data.recurring || [],
     legacy: data.legacy || null,
     habits: data.habits, health: data.health, goals: data.goals, tasks: data.tasks, // backups from the old all-in-one app
     settings: { theme: currentTheme() }
@@ -1470,6 +1799,9 @@ function mergeStates(base, incoming) {
   // starting balances: keep yours, take the file's for wallets you haven't set
   (incoming.openings || []).forEach(function (o) {
     if (!out.openings.some(function (x) { return x.wallet === o.wallet; })) out.openings.push({ wallet: o.wallet, amount: o.amount });
+  });
+  (incoming.wallets || []).forEach(function (w) {
+    if (!out.wallets.some(function (x) { return x.name === w.name; })) out.wallets.push({ name: w.name });
   });
   // repeating payments: add the ones you don't have (same id = same template)
   (incoming.recurring || []).forEach(function (r) {
@@ -1712,7 +2044,8 @@ var renderedDay = todayStr();
 function renderAll() {
   renderedDay = todayStr();
   calcCache = null;
-  renderFinance(); renderWallets(); renderRecurring();
+  renderTxFilters(); renderFinance(); renderWallets(); renderRecurring();
+  if ($('#namesDialog').open) renderNames();
   renderDamaged(); renderBackupNudge(); updateStorageInfo();
 }
 // Installed apps stay open for days: when we come back after midnight,
@@ -1730,15 +2063,14 @@ function checkDayRollover() {
 function syncFromStorage() {
   if (readRev() === storeRev) return;
   load();
-  undoSnap = null; // an Undo from here would bring the older copy back
-  var t = $('#toast');
-  if (t && t.classList.contains('has-action')) t.hidden = true;
+  if (undoSnap) $('#toast').hidden = true; // an Undo from here would bring the older copy back
+  undoSnap = null;
   renderAll();
 }
 document.addEventListener('DOMContentLoaded', function () {
   load();
   initTheme();
-  initFinance(); initBudgets(); initWalletBalances(); initRecurring(); initDamaged(); initDataButtons();
+  initFinance(); initBudgets(); initWalletBalances(); initNames(); initRecurring(); initDamaged(); initDataButtons();
   initPWA();
   renderAll();
   window.addEventListener('storage', function (e) {
